@@ -35,7 +35,7 @@
 #endif
 
 #define DIAG_VERSION "0.1.0"
-#define GAME_EXECUTABLE "gta3sa"
+#define GAME_EXECUTABLE "gtasa"
 
 /* ---------- Declarations of the system APIs used (dyld, CoreFoundation) ---------- */
 
