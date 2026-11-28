@@ -1,0 +1,87 @@
+
+name: Build CLEO Diagnostics (read-only)
+
+# Runs on every push to the "diagnostics" branch, and can be started by hand.
+# It does not run on main/master, so it never interferes with the existing CLEO build.
+on:
+  push:
+    branches: [diagnostics]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ldid and dpkg
+        run: brew install ldid dpkg
+
+      - name: Tool versions
+        run: |
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos clang --version | head -1
+          dpkg-deb --version | head -1
+          ldid 2>&1 | head -1 || true
+
+      - name: Compile CLEODiagnostics.dylib (arm64, iOS 14+)
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
+            -std=c11 -O2 -Wall -Wextra -dynamiclib -framework CoreFoundation \
+            -install_name @rpath/CLEODiagnostics.dylib \
+            -o CLEODiagnostics.dylib diagnostics/cleodiag.c
+          ldid -S CLEODiagnostics.dylib
+
+      - name: Inspect the library
+        run: |
+          set -e
+          lipo -info CLEODiagnostics.dylib
+          otool -hv CLEODiagnostics.dylib
+          otool -L CLEODiagnostics.dylib
+          otool -l CLEODiagnostics.dylib | grep -A4 LC_BUILD_VERSION
+          # The library must not import any hooking functions.
+          if nm -u CLEODiagnostics.dylib | grep -Ei 'MSHook|LHHook|hook|vm_protect|mach_vm_write|mprotect'; then
+            echo "ERROR: unexpected hooking or memory-write symbol imported"; exit 1
+          fi
+          echo "Imported symbols:"; nm -u CLEODiagnostics.dylib
+
+      - name: Package rootless .deb
+        run: |
+          set -e
+          PKG=$(mktemp -d); chmod 0755 "$PKG"
+          DIR="$PKG/var/jb/Library/MobileSubstrate/DynamicLibraries"
+          mkdir -p "$PKG/DEBIAN" "$DIR"
+          cp CLEODiagnostics.dylib "$DIR/"
+          printf '{ Filter = { Bundles = ( "com.rockstargames.gta3sa" ); }; }\n' > "$DIR/CLEODiagnostics.plist"
+          chmod 0755 "$DIR/CLEODiagnostics.dylib"; chmod 0644 "$DIR/CLEODiagnostics.plist"
+          cat > "$PKG/DEBIAN/control" <<'EOF'
+          Package: local.cleo.diagnostics
+          Name: CLEO Diagnostics (read-only)
+          Version: 0.1.0
+          Architecture: iphoneos-arm64
+          Section: Tweaks
+          Depends: mobilesubstrate
+          Conflicts: com.squ1dd13.cleo
+          Maintainer: unofficial
+          Author: unofficial
+          Description: Read-only diagnostics for GTA San Andreas on iOS.
+           Writes Documents/CLEO/cleo.log with the game's version, executable UUID,
+           memory layout and checks of CLEO's old addresses. Installs no hooks and
+           never writes to the game's memory. This is NOT CLEO and adds no features.
+          EOF
+          dpkg-deb --root-owner-group -Zxz -b "$PKG" cleo-diagnostics_0.1.0_iphoneos-arm64.deb
+          dpkg-deb -I cleo-diagnostics_0.1.0_iphoneos-arm64.deb
+          dpkg-deb -c cleo-diagnostics_0.1.0_iphoneos-arm64.deb
+          shasum -a 256 cleo-diagnostics_0.1.0_iphoneos-arm64.deb CLEODiagnostics.dylib diagnostics/cleodiag.c | tee SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cleo-diagnostics-rootless-deb
+          path: |
+            cleo-diagnostics_0.1.0_iphoneos-arm64.deb
+            SHA256SUMS.txt
+          if-no-files-found: error
