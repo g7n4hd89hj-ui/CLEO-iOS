@@ -13,6 +13,7 @@ mod sections;
 mod game;
 mod hook;
 mod logging;
+mod syslog;
 mod meta;
 
 mod targets {
@@ -92,6 +93,19 @@ mod targets {
 
 #[ctor]
 fn load() {
+    // Announce in the system log first, before anything that could fail, so that it is always
+    // possible to tell whether CLEO was loaded into the game at all.
+    syslog::write(&format!(
+        "{} (port gta2.2.21.3) loaded into {} (pid {}); HOME={}; TMPDIR={}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "(unknown executable)".into()),
+        std::process::id(),
+        std::env::var("HOME").unwrap_or_else(|_| "(not set)".into()),
+        std::env::var("TMPDIR").unwrap_or_else(|_| "(not set)".into()),
+    ));
+
     // Load the logging system before everything else so we can log from constructors.
     logging::init();
 
@@ -117,9 +131,11 @@ fn load() {
     match compat::check() {
         Ok(image) => {
             log::info!("game executable validated; slide {:#x}", image.slide);
+            syslog::write("game executable validated (UUID matches 2.2.21)");
         }
         Err(reason) => {
             log::error!("CLEO is disabled: {reason}");
+            syslog::write(&format!("disabled, no hooks installed: {reason}"));
             log::error!("No hooks were installed and no game memory was modified.");
             return;
         }
@@ -127,8 +143,10 @@ fn load() {
 
     if hook::can_hook() {
         log::info!("hook test successful! CLEO should work ok :)");
+        syslog::write("hook test passed; installing hooks");
     } else {
         log::error!("hook test failed! CLEO is disabled; no game hooks were installed.");
+        syslog::write("disabled: hook test failed; no hooks installed");
         return;
     }
 
@@ -137,4 +155,6 @@ fn load() {
 
     // Load all of our game systems.
     game::init();
+
+    syslog::write("started");
 }

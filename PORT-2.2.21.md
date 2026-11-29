@@ -146,3 +146,23 @@ before building. None of these tests run inside the game.
   scalars (2.6.1 practice). Only `find_absolute_path` needed the C ABI.
 - **Log file:** creating it is no longer fatal before the safety gate. Other panics still abort the
   game through the panic hook (2.6.1 behaviour).
+
+## 2.6.2~gta2.2.21.3: system-log startup messages and package ownership
+
+On the target iPad neither 2.6.1 nor this port left a `cleo.log`, and nothing in the system log
+(searched for CLEO, TweakInject, deny, AMFI, dyld) explained why. ElleKit does not log when it
+skips or fails to load a tweak, and CLEO's own log file needs the game's Documents folder.
+
+CLEO now also writes short `CLEO: ...` messages to the system log (NSLog), visible in macOS
+Console with the device connected:
+
+- first thing in the constructor: version, executable path, pid, HOME, TMPDIR;
+- whether `cleo.log` could be created, and where;
+- the executable/UUID gate result (validated, or the reason CLEO disabled itself);
+- the hook test result, and `started` once initialisation has finished;
+- any panic message and location.
+
+If no `CLEO:` line appears when the game starts, CLEO was not loaded into the process.
+
+Packaging: the workflow now builds the .deb with `chmod 0755` on the package root and
+`dpkg-deb --root-owner-group`, so installed files are owned by root instead of the CI user.

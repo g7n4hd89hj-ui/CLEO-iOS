@@ -82,6 +82,7 @@ jobs:
           set -e
           VARIANT="${{ matrix.variant }}"
           PKG_DIR=$(mktemp -d)
+          chmod 0755 "$PKG_DIR"
 
           # Create DEBIAN directory
           mkdir -p "$PKG_DIR/DEBIAN"
@@ -102,7 +103,7 @@ jobs:
 
           # Build .deb
           DEB_NAME="cleo.${VARIANT}.deb"
-          dpkg-deb -Z xz -b "$PKG_DIR" "$DEB_NAME"
+          dpkg-deb --root-owner-group -Z xz -b "$PKG_DIR" "$DEB_NAME"
 
           echo "Built $DEB_NAME"
           dpkg-deb --info "$DEB_NAME"

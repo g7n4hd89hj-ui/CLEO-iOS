@@ -2,7 +2,7 @@ Package: com.unofficial.cleo-gtasa2221
 Name: CLEO (unofficial port for GTA SA 2.2.21)
 Depends: mobilesubstrate (>= 0.9.7000)
 Conflicts: com.squ1dd13.cleo, com.squ1dd13.csios, com.squ1dd13.zinc, com.brend0n.gtasa60fps
-Version: 2.6.2~gta2.2.21.2
+Version: 2.6.2~gta2.2.21.3
 Architecture: iphoneos-arm
 Description: UNOFFICIAL, UNTESTED port of CLEO 2.6.1 to GTA: San Andreas 2.2.21 only.
  Not made, reviewed or supported by squ1dd13.
