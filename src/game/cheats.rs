@@ -34,19 +34,21 @@ impl Cheat {
         }
     }
 
-    /// The cheat's index in the 2.2.21 game tables, or `None` if it is unresolved.
-    /// See `cheat_map.rs`; CLEO's own `index` is kept for menu order and the save file.
-    fn game_index(&self) -> Option<usize> {
-        super::cheat_map::GAME_INDEX[self.index].index()
-    }
-
-    /// `true` if the cheat can be shown and used.
+    /// `true` if this cheat may be shown, queued, run, toggled or restored. This is the only
+    /// place that decides; every entry point below goes through it. See `cheat_map.rs`.
+    ///
+    /// CLEO's index is used directly for both game tables: the 2.2.21 function and active-flag
+    /// tables are in CLEO's order (the game's hash key table is not, and is never used).
     fn is_available(&self) -> bool {
-        self.game_index().is_some()
+        super::cheat_map::may_execute(self.index)
     }
 
     fn get_function(&self) -> Option<fn()> {
-        let entry_address = crate::addr::CHEAT_FUNCTIONS + (self.game_index()? * 8);
+        if !self.is_available() {
+            return None;
+        }
+
+        let entry_address = crate::addr::CHEAT_FUNCTIONS + (self.index * 8);
         let ptr = hook::slide::<*const *const u64>(entry_address);
 
         // The array pointer shouldn't be null, but we check it just in case.
@@ -63,10 +65,13 @@ impl Cheat {
         }
     }
 
+    /// The cheat's active flag, or `None` for a blocked cheat (whose flag is never touched).
     fn get_active_mut(&self) -> Option<&'static mut bool> {
-        let game_index = self.game_index()?;
+        if !self.is_available() {
+            return None;
+        }
 
-        unsafe { hook::slide::<*mut bool>(crate::addr::CHEAT_ACTIVE_FLAGS + game_index).as_mut() }
+        unsafe { hook::slide::<*mut bool>(crate::addr::CHEAT_ACTIVE_FLAGS + self.index).as_mut() }
     }
 
     fn is_active(&self) -> bool {
@@ -74,6 +79,11 @@ impl Cheat {
     }
 
     fn queue(&self) {
+        if !self.is_available() {
+            log::error!("Refusing to queue blocked cheat {}.", self.index);
+            return;
+        }
+
         let mut waiting = WAITING_CHEATS.lock().unwrap();
         waiting.push(self.index);
     }
@@ -89,22 +99,11 @@ impl Cheat {
     }
 
     fn run(&self) {
-        let mapping = super::cheat_map::GAME_INDEX[self.index];
-
-        let Some(game_index) = mapping.index() else {
-            log::error!(
-                "Cheat {} has no known 2.2.21 index; not running it.",
-                self.index
-            );
+        // Final check at the point of execution: a blocked cheat never calls its handler or
+        // toggles its flag, however it got here.
+        if !self.is_available() {
+            log::error!("Refusing to run blocked cheat {}.", self.index);
             return;
-        };
-
-        if !mapping.is_verified() {
-            log::warn!(
-                "Cheat {} uses a position-only (unverified) mapping to game index {}.",
-                self.index,
-                game_index
-            );
         }
 
         if let Some(function) = self.get_function() {
@@ -291,7 +290,7 @@ impl RowData for CheatData {
 
 pub fn tab_data() -> TabData {
     let sorted_cheats: Lazy<Vec<&Cheat>> = Lazy::new(|| {
-        // Unresolved cheats (see cheat_map.rs) are hidden: their game index is unknown.
+        // Blocked cheats (see cheat_map.rs) are not shown.
         let mut vec: Vec<&Cheat> = CHEATS.iter().filter(|c| c.is_available()).collect();
 
         vec.sort_by_key(|cheat| {
@@ -351,8 +350,8 @@ fn reset_cheats() {
             }
 
             // Set all the cheat statuses according to the bytes in the file.
-            // The file keeps CLEO's order; each byte is written to the cheat's 2.2.21 slot.
-            // Unresolved cheats are skipped.
+            // Blocked cheats are skipped (`get_active_mut` returns `None` for them), so a saved
+            // state can never switch one on.
             for (i, b) in loaded_bytes.iter().enumerate() {
                 if let Some(active) = CHEATS[i].get_active_mut() {
                     *active = b == &1;
@@ -375,8 +374,8 @@ pub fn init() {
 
 // We have to include the codes because the game doesn't have the array.
 // Android does, though, so I copied the codes from there. The order has been preserved.
-// NOTE (2.2.21 port): this order is CLEO's, not the 2.2.21 game's. `cheat_map::GAME_INDEX`
-// translates each index to the game's tables.
+// 2.2.21 port: the game's function and active-flag tables use this same order (verified in
+// cheat_map.rs), so the index is used directly. `cheat_map::STATUS` decides which may run.
 // The spreadsheet at
 //   https://docs.google.com/spreadsheets/d/1-rmga12W9reALga7fct22tJ-1thxbbsfGiGltK2qgh0/edit?usp=sharing
 //  was very helpful during research, and the page at https://gta.fandom.com/wiki/Cheats_in_GTA_San_Andreas

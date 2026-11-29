@@ -52,43 +52,97 @@ All game addresses live in `src/addr.rs`; no other file contains a raw game addr
 
 ## Cheats (`src/game/cheat_map.rs`)
 
-| Status | Count | Meaning |
-|---|---|---|
-| `Hash` | 87 | Verified: the code's hash matches exactly one 2.2.21 key |
-| `Position` | 16 | **Not verified.** No code, so no hash; the slot is inferred from neighbours or a shared handler. These are shown, and running one logs a warning |
-| `Unresolved` | 8 | CLEO 3–9 and 45. Hidden; never called or toggled |
+CLEO's cheat index is the game's index into both 2.2.21 cheat tables: the function table at
+0x1004e18d0 and the active flags at 0x1006a7890. This is CLEO 2.6.1's original order.
 
-`cleo_saved_cheats.u8` keeps CLEO's order; each byte is written to the 2.2.21 slot.
+Evidence:
+
+- **NULL function slots.** The 27 NULL slots are exactly CLEO's on/off cheats.
+- **Own-flag toggles.** 20 handlers toggle the flag at their own index.
+- **Vehicle spawns.** 16 handlers spawn the vehicle CLEO's name says, e.g. TIMETOKICKASS 432 Rhino
+  and OHDUDE 425 Hunter.
+- **Weather.** 7 handlers set the matching weather.
+- **Time scale.** SPEEDITUP doubles it and SLOWITDOWN halves it.
+- **Weapons and stats.** Weapon sets give the right weapon types, and stat cheats set the right
+  stats.
+
+The game's hash-key table is in a different (PC) order, and the game's own typed-code lookup uses
+it to index both tables. That is the broken cheat system CLEO replaces. Commit fe66986 wrongly
+remapped CLEO through that key table; commit "Fix cheat mapping…" reverted that.
+
+| Status | Count | Cheats |
+|---|---|---|
+| Verified, shown and runnable | 94 | each has a recorded piece of handler evidence |
+| Blocked, hidden and never run | 17 | see below |
+
+Blocked cheats:
+
+- **100–109 (weapon slots):** shared debug-menu handler that reads a possibly NULL pointer and
+  pauses the game.
+- **5–9 (debug cheats):** effect not identified.
+- **67 Predator:** the handler is an empty `ret`.
+- **110 XboxHelper:** stats with an unidentified purpose.
+
+Every entry point checks `cheat_map::may_execute()`: the menu list, queueing, `run()`, flag access
+and restoring saved states.
 
 ## Archive replacement folders
 
-2.2.21 has `MODELS\GTA_INT.IMG` and `TEXDB\GTA_INT.IMG`. A folder can name an archive two ways:
+The game opens `TEXDB\GTA3.IMG`, `TEXDB\GTA_INT.IMG`, `TEXDB\PLAYER.IMG` and
+`DATA\SCRIPT\SCRIPTV1.IMG`.
 
-- `CLEO/texdb/gta_int.img/…`: qualified by the archive's directory, so always unambiguous.
-- `CLEO/gta_int.img/…`: file name only. Used only if exactly one archive has that file name. If
-  more than one does, the folder is ignored and an error is logged.
+`CFileLoader::LoadLevel` handles other paths as follows:
 
-CLEO now creates qualified folders (`CLEO/<dir>/<name>.img`).
+- `MODELS\GTA_INT.IMG`: skipped.
+- other `MODELS\<x>`: rewritten to `TEXDB\<x>`.
+- `SCRIPT.IMG`: replaced by `SCRIPTV1.IMG`.
+
+A folder can name an archive in three ways:
+
+| Folder | Archive it applies to |
+|---|---|
+| `CLEO/texdb/gta3.img/…` | that exact archive |
+| `CLEO/models/gta3.img/…` | the `texdb` archive, because the game opens MODELS paths as TEXDB |
+| `CLEO/gta3.img/…` | only if exactly one opened archive has that file name; otherwise it is ignored with an error |
+
+## Replace folder
+
+`CLEO/Replace/<path>` replaces the game file `<path>` inside the app bundle. Files in subfolders
+work too, e.g. `Replace/data/gta.dat`.
+
+The game builds its path as `resourcePath + "/" + normalised path`: it converts `\` to `/`, strips
+`./` and applies a locale case conversion (0x1000276dc). Both sides are therefore compared as
+lower-case paths relative to the bundle with `/` separators, so a `/private/var` vs `/var` prefix
+or a difference in case does not matter.
 
 ## Tests that exist
 
 `tools/port-tests` (no dependencies) includes the pure modules verbatim and checks:
 
-- every address against the real 2.2.21 section table;
-- that stubs are accepted only as stubs;
-- the `std::string` short/long layout and ownership;
-- archive-key resolution and ambiguity;
-- all 87 cheat hashes, recomputed from `cheats.rs`.
+- every address against the real 2.2.21 section table, and stubs only as stubs;
+- the `std::string` short/long layout, the allocation sizes the game uses (`(len | 0xf) + 1`) and
+  ownership;
+- archive-key resolution, the MODELS→TEXDB alias and the ambiguity rule;
+- Replace-path keys;
+- cheat table semantics, against the function table and handler facts extracted from the
+  executable:
+  - the NULL slots are the on/off cheats;
+  - car spawns use the right models;
+  - SPEEDITUP and SLOWITDOWN, Weapons4, weapon sets and weather are at the right indices;
+  - exactly 17 cheats are blocked, including all 10 weapon slots;
+  - the hash-key order would misroute cheats.
 
 Run them with `cargo test --manifest-path tools/port-tests/Cargo.toml`. The CI workflow runs them
 before building. None of these tests run inside the game.
 
 ## Not done (deferred)
 
-- `Replace` folder swaps still match by file name in the bundle root (2.6.1 behaviour). Files in
-  subfolders are not swapped.
-- A hook that fails to install still panics, which aborts the game at launch (2.6.1 behaviour). It
-  was not changed into partial installation, because the hooks depend on each other.
-- CLEO's splash-screen version plate has no 2.2.21 hook point.
-- Game functions are still called through Rust-ABI `fn` types where the arguments are scalars
-  (2.6.1 practice). Only `find_absolute_path` needed the C ABI.
+- **Hook-install failures:** a hook that fails to install still panics, which aborts the game at
+  launch (2.6.1 behaviour). Dobby cannot install hooks as one all-or-nothing step, and a partial
+  install of interdependent hooks (for example only some of the streaming hooks) is worse than not
+  starting. The abort happens on every launch, so removing the package restores the game.
+- **CLEO's splash-screen version plate:** no 2.2.21 hook point.
+- **Rust-ABI `fn` types:** game functions are still called through these where the arguments are
+  scalars (2.6.1 practice). Only `find_absolute_path` needed the C ABI.
+- **Log file:** creating it is no longer fatal before the safety gate. Other panics still abort the
+  game through the panic hook (2.6.1 behaviour).

@@ -192,14 +192,21 @@ pub const STREAM_STRUCT_SIZE: usize = STREAM_SIZE;
 /// Number of `CStreamingInfo` entries.
 pub const STREAMING_INFO_ENTRIES: usize = STREAMING_INFO_COUNT;
 
-/// IMG archive paths that appear as string literals in the 2.2.21 executable. Used to detect
-/// archives that share a file name (`MODELS\\GTA_INT.IMG` and `TEXDB\\GTA_INT.IMG`) before the game
-/// has opened all of them. Archives added at runtime (e.g. from data files) are tracked separately.
+/// IMG archives the 2.2.21 game opens through CdStreamOpen, as named in the executable. Used to
+/// detect archives that share a file name before the game has opened all of them (archives added
+/// at runtime are tracked separately).
+///
+/// * `TEXDB\\GTA3.IMG`, `TEXDB\\GTA_INT.IMG`: `CStreaming::InitImageList` (0x100303fa8, 0x100304094).
+/// * `TEXDB\\PLAYER.IMG`: `AddImageToList` call at 0x100086744.
+/// * `DATA\\SCRIPT\\SCRIPTV1.IMG`: `CFileLoader::LoadLevel` replaces `SCRIPT.IMG` with it (0x100147de4).
+///
+/// Not listed, because the game never opens them:
+/// * `MODELS\\GTA_INT.IMG`: `LoadLevel` skips that "IMG" line (`strcmp` at 0x100147c24).
+/// * other `MODELS\\<x>`: `LoadLevel` rewrites them to `TEXDB\\<x>` (0x100147db8) before opening.
+/// * `DATA\\SCRIPT\\SCRIPT.IMG`: replaced by `SCRIPTV1.IMG` (above).
+/// * `ANIM\\CUTS.IMG`: used by the cutscene code, not through CdStreamOpen.
 pub const KNOWN_ARCHIVES: &[&str] = &[
-    "ANIM\\CUTS.IMG",
-    "DATA\\SCRIPT\\SCRIPT.IMG",
     "DATA\\SCRIPT\\SCRIPTV1.IMG",
-    "MODELS\\GTA_INT.IMG",
     "TEXDB\\GTA3.IMG",
     "TEXDB\\GTA_INT.IMG",
     "TEXDB\\PLAYER.IMG",

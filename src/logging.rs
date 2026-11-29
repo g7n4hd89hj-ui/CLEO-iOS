@@ -106,9 +106,7 @@ impl log::Log for Logger {
 static MSG_SENDER: OnceCell<Mutex<std::sync::mpsc::Sender<Message>>> = OnceCell::new();
 
 fn panic_hook(info: &std::panic::PanicHookInfo) {
-    let message = info
-        .payload_as_str()
-        .unwrap_or("no message, sorry :/");
+    let message = info.payload_as_str().unwrap_or("no message, sorry :/");
 
     let aslr_slide = crate::hook::get_game_aslr_offset();
     let time = chrono::Local::now();
@@ -168,13 +166,21 @@ pub fn init() {
         None
     };
 
-    let mut file = File::create(crate::meta::resources::get_log_path()).unwrap();
+    // This runs before the game executable is validated, so it must not be able to abort the game:
+    // if the log file can't be created, messages are simply not written to a file.
+    let mut file = File::create(crate::meta::resources::get_log_path()).ok();
 
     // Start receiving log messages on a background thread. This eliminates the massive performance
     //  impact of writing to files/sockets in normal game code.
     std::thread::spawn(move || loop {
-        let msg = receiver.recv().unwrap();
-        msg.write_to_file(&mut file);
+        let msg = match receiver.recv() {
+            Ok(msg) => msg,
+            Err(_) => return,
+        };
+
+        if let Some(file) = file.as_mut() {
+            msg.write_to_file(file);
+        }
 
         if let Some(socket) = &socket {
             if let Some(bin) = msg.pack() {

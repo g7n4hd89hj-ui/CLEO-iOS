@@ -2,7 +2,7 @@ Package: com.unofficial.cleo-gtasa2221
 Name: CLEO (unofficial port for GTA SA 2.2.21)
 Depends: mobilesubstrate (>= 0.9.7000)
 Conflicts: com.squ1dd13.cleo, com.squ1dd13.csios, com.squ1dd13.zinc, com.brend0n.gtasa60fps
-Version: 2.6.2~gta2.2.21.1
+Version: 2.6.2~gta2.2.21.2
 Architecture: iphoneos-arm64
 Description: UNOFFICIAL, UNTESTED port of CLEO 2.6.1 to GTA: San Andreas 2.2.21 only.
  Not made, reviewed or supported by squ1dd13.
@@ -16,8 +16,10 @@ Description: UNOFFICIAL, UNTESTED port of CLEO 2.6.1 to GTA: San Andreas 2.2.21 
  Changes from 2.6.1:
   - All game addresses remapped to 2.2.21 and validated at startup
   - Update check and update prompt removed
-  - Cheat table order remapped; 8 cheats with unknown 2.2.21 slots hidden
-  - Archive replacement folders can name the archive path (two GTA_INT.IMG)
+  - Cheats keep CLEO's order (verified against 2.2.21); 17 unsafe or unidentified cheats hidden,
+    including the 10 weapon-slot cheats
+  - Archive replacement folders can name the archive path; MODELS folders map to TEXDB
+  - Replace folder matching ignores path prefix and case; subfolders supported
  .
  Original CLEO by squ1dd13 and contributors: AYZM, Bruno Melo, Flylarb The BMO, ODIN, RAiZOK, Syahda Fahreza, tharryz, wewewer1, Seemann, Alexander Blade, DK22Pac, oliver#1219
 Maintainer: unofficial port (not squ1dd13)

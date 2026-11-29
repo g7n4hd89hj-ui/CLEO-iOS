@@ -6,6 +6,7 @@ mod controller;
 mod cxx_string;
 mod extras;
 pub mod loader;
+mod paths;
 pub mod scripts;
 mod sound;
 pub mod streaming;

@@ -11,7 +11,8 @@
 //! long form  (bit 7 of byte 23 set):
 //!   +0x00  char*  data        heap buffer from operator new
 //!   +0x08  usize  size        number of characters, not counting the terminating NUL
-//!   +0x10  usize  cap | 1<<63 allocation size in bytes (capacity + 1), long flag in bit 63
+//!   +0x10  usize  cap | 1<<63 allocation size in bytes (capacity + 1), long flag in bit 63;
+//!                             the game allocates (len | 0xf) + 1 bytes
 //!
 //! short form (bit 7 of byte 23 clear):
 //!   +0x00  char[23]           characters followed by NUL (at most 22 characters)
@@ -104,7 +105,9 @@ impl CxxString {
             return Some(s);
         }
 
-        let alloc_size = bytes.len().checked_add(1)?;
+        // Same size the game's own libc++ code allocates (0x100034618..0x10003462c):
+        // `(len | 0xf) + 1`, i.e. rounded up to a multiple of 16 and always > len.
+        let alloc_size = (bytes.len() | 0xf).checked_add(1)?;
         if alloc_size & LONG_FLAG != 0 {
             return None;
         }
@@ -180,16 +183,20 @@ mod tests {
         let l = CxxString::from_bytes(&b23, alloc_tracked(&log)).unwrap();
         assert!(l.is_long());
         assert_eq!(l.len(), 23);
-        assert_eq!(*log.borrow(), vec![24]);
+        assert_eq!(
+            *log.borrow(),
+            vec![32],
+            "(23 | 0xf) + 1, as the game allocates"
+        );
         assert_eq!(unsafe { l.as_bytes() }, &b23[..]);
         let raw: [usize; 3] = unsafe { std::mem::transmute_copy(&l) };
         assert_eq!(raw[1], 23);
-        assert_eq!(raw[2], 24 | LONG_FLAG);
+        assert_eq!(raw[2], 32 | LONG_FLAG);
         unsafe { assert_eq!(*(raw[0] as *const u8).add(23), 0, "NUL terminated") };
         let freed = RefCell::new(0usize);
         l.free_with(|p| {
             *freed.borrow_mut() += 1;
-            unsafe { std::alloc::dealloc(p, std::alloc::Layout::from_size_align(24, 1).unwrap()) }
+            unsafe { std::alloc::dealloc(p, std::alloc::Layout::from_size_align(32, 1).unwrap()) }
         });
         assert_eq!(*freed.borrow(), 1);
     }
@@ -212,6 +219,23 @@ mod tests {
     fn short_strings_free_nothing() {
         let s = CxxString::from_bytes(b"x", |_| panic!()).unwrap();
         s.free_with(|_| panic!("short strings own no buffer"));
+    }
+
+    #[test]
+    fn allocation_sizes_match_the_game() {
+        for len in [23usize, 31, 32, 47, 100] {
+            let log = RefCell::new(vec![]);
+            let bytes = vec![b'x'; len];
+            let s = CxxString::from_bytes(&bytes, alloc_tracked(&log)).unwrap();
+            let expected = (len | 0xf) + 1;
+            assert_eq!(*log.borrow(), vec![expected], "len {len}");
+            assert!(expected > len);
+            let raw: [usize; 3] = unsafe { std::mem::transmute_copy(&s) };
+            assert_eq!(raw[2], expected | LONG_FLAG);
+            s.free_with(|p| unsafe {
+                std::alloc::dealloc(p, std::alloc::Layout::from_size_align(expected, 1).unwrap())
+            });
+        }
     }
 
     #[test]

@@ -7,28 +7,31 @@ use std::sync::Mutex;
 pub use super::cxx_string::CxxString;
 
 lazy_static! {
+    /// Bundle-relative key of a game file (see `paths::bundle_relative_key`) -> absolute path of
+    /// the replacement file.
     static ref PATH_SWAPS: Mutex<HashMap<String, String>> = Mutex::new(HashMap::new());
 }
 
+/// Returns the replacement for `game_path` (an absolute path inside the app bundle) if one is
+/// registered, otherwise `game_path` unchanged. Matching ignores the path prefix, case and
+/// separators (see `paths.rs`).
 fn swap_path(game_path: &str) -> String {
-    if let Some(swapped) = PATH_SWAPS.lock().unwrap().get(game_path) {
-        swapped.clone()
-    } else {
-        game_path.to_string()
+    let key = match super::paths::bundle_relative_key(game_path) {
+        Some(key) => key,
+        None => return game_path.to_string(),
+    };
+
+    match PATH_SWAPS.lock() {
+        Ok(swaps) => swaps
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| game_path.to_string()),
+        Err(_) => game_path.to_string(),
     }
 }
 
 pub fn get_game_path() -> Option<std::path::PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
-}
-
-fn path_in_game_dir(path: &impl AsRef<std::path::Path>) -> Option<std::path::PathBuf> {
-    let name = path.as_ref().file_name()?.to_str()?.to_string();
-
-    let mut path = get_game_path()?;
-    path.push(name);
-
-    Some(path)
 }
 
 /// Resolves a game-relative path (e.g. `TEXDB\GTA_INT.IMG`) inside the game's bundle, keeping
@@ -131,25 +134,34 @@ pub extern "C" fn find_absolute_path_c(
     }
 }
 
+/// Registers a file from the CLEO `Replace` folder. `Replace/<relative path>` replaces the game
+/// file at `<relative path>` inside the app bundle (matched case-insensitively), so files in
+/// subfolders such as `Replace/data/gta.dat` work as well as files in the bundle root.
 pub fn load_replacement(path: &impl AsRef<std::path::Path>) -> eyre::Result<()> {
-    // fixme: File replacements should not be case-sensitive.
-    let game_file_path = path_in_game_dir(path).unwrap();
+    let path = path.as_ref();
 
-    if !game_file_path.exists() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!(
-                "target file '{}' does not exist (you may need to change the capitalisation)",
-                game_file_path.display()
-            ),
+    let components: Vec<&str> = path.iter().filter_map(std::ffi::OsStr::to_str).collect();
+
+    let key = super::paths::replace_relative_key(components.iter().copied())
+        .ok_or_else(|| eyre::format_err!("'{}' is not inside a Replace folder", path.display()))?;
+
+    let game_file_path = resolve_in_game_dir(&key).ok_or_else(|| {
+        eyre::format_err!(
+            "no game file '{key}' exists in the app bundle for '{}'",
+            path.display()
         )
-        .into());
-    }
+    })?;
 
-    PATH_SWAPS.lock().unwrap().insert(
-        game_file_path.display().to_string(),
-        path.as_ref().display().to_string(),
+    log::info!(
+        "'{}' will replace '{}' (key '{key}')",
+        path.display(),
+        game_file_path.display()
     );
+
+    PATH_SWAPS
+        .lock()
+        .unwrap()
+        .insert(key, path.display().to_string());
 
     Ok(())
 }

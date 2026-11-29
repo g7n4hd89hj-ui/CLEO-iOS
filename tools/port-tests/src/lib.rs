@@ -13,6 +13,9 @@ pub mod game {
     #[path = "../../../../src/game/cheat_map.rs"]
     pub mod cheat_map;
 
+    #[path = "../../../../src/game/paths.rs"]
+    pub mod paths;
+
     pub mod streaming {
         #[path = "../../../../../src/game/streaming/archive.rs"]
         pub mod archive;
