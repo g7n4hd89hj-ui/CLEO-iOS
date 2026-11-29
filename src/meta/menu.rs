@@ -528,10 +528,10 @@ fn set_game_timer_paused(want_pause: bool) {
     //  be paused.
     static mut PAUSED_ALREADY: bool = false;
 
-    let var_ptr = crate::hook::slide::<*mut bool>(0x1007d3b34);
+    let var_ptr = crate::hook::slide::<*mut bool>(crate::addr::TIMER_USER_PAUSE);
 
     if want_pause {
-        let currently_paused: bool = crate::hook::deref_global(0x1007d3b34);
+        let currently_paused: bool = crate::hook::deref_global(crate::addr::TIMER_USER_PAUSE);
 
         if currently_paused {
             unsafe {
@@ -755,11 +755,12 @@ impl Menu {
     }
 
     fn get_module_tab_data() -> Vec<TabData> {
-        let game_state = unsafe { *crate::hook::slide::<*const u32>(0x1006806d0) };
+        let game_state = unsafe { *crate::hook::slide::<*const u32>(crate::addr::GAME_STATE) };
 
         // The menu will be automatically created from any TabData structures in the
         //  vector that we return, so adding another tab simply requires adding other stuff here.
-        if game_state == 9 {
+        // 2.2.21 added a game state: "playing" is 10 there (it was 9 in 2.2).
+        if game_state == crate::addr::GAME_STATE_PLAYING {
             // In a game, so allow access to all the tabs.
             vec![
                 crate::game::scripts::runtime::tab_data_csi(),

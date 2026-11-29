@@ -1,26 +1,25 @@
-Package: com.squ1dd13.cleo
-Name: CLEO
+Package: com.unofficial.cleo-gtasa2221
+Name: CLEO (unofficial port for GTA SA 2.2.21)
 Depends: mobilesubstrate (>= 0.9.7000)
-Provides: com.squ1dd13.csios, com.squ1dd13.zinc
-Conflicts: com.squ1dd13.csios, com.squ1dd13.zinc, com.brend0n.gtasa60fps
-Replaces: com.squ1dd13.csios, com.squ1dd13.zinc
-Version: 2.6.1
+Conflicts: com.squ1dd13.cleo, com.squ1dd13.csios, com.squ1dd13.zinc, com.brend0n.gtasa60fps
+Version: 2.6.2~gta2.2.21.1
 Architecture: iphoneos-arm64
-Description: CLEO for GTA:SA iOS. The legendary mod menu and script loader.
+Description: UNOFFICIAL, UNTESTED port of CLEO 2.6.1 to GTA: San Andreas 2.2.21 only.
+ Not made, reviewed or supported by squ1dd13.
  .
- Features:
-  - File support: CSA scripts, CSI scripts, FXT language extensions
-  - Mod loading: Archive (.img) file modding, Automatic file replacement
-  - Cheat menu
-  - 60 FPS
+ Works only with the GTA SA 2.2.21 executable whose LC_UUID is
+ 0E42E8F2-6992-3EE9-A745-B3FD6569A9FD. On any other game build CLEO stays
+ disabled: it installs no hooks and does not touch game memory.
  .
- Changelog (2.6.1):
-  - Rootless Jailbreak Support: Full support for rootless jailbreaks (Dopamine, palera1n rootless). Dedicated .deb packages are provided. Thanks to Syahda Fahreza!
-  - Build Compatibility Fixes: Fixed code to compile with the latest Rust nightly (1.97.0).
-  - CI/CD Automation: GitHub Actions workflow to automatically build and package .deb files.
-  - Minimum iOS 10.0 requirement.
+ Runtime behaviour has not been verified on a device.
  .
- Translators & Contributors: AYZM, Bruno Melo, Flylarb The BMO, ODIN, RAiZOK, Syahda Fahreza, tharryz, wewewer1, Seemann, Alexander Blade, DK22Pac, oliver#1219
-Maintainer: squ1dd13
-Author: squ1dd13
+ Changes from 2.6.1:
+  - All game addresses remapped to 2.2.21 and validated at startup
+  - Update check and update prompt removed
+  - Cheat table order remapped; 8 cheats with unknown 2.2.21 slots hidden
+  - Archive replacement folders can name the archive path (two GTA_INT.IMG)
+ .
+ Original CLEO by squ1dd13 and contributors: AYZM, Bruno Melo, Flylarb The BMO, ODIN, RAiZOK, Syahda Fahreza, tharryz, wewewer1, Seemann, Alexander Blade, DK22Pac, oliver#1219
+Maintainer: unofficial port (not squ1dd13)
+Author: squ1dd13 (original CLEO)
 Section: Tweaks

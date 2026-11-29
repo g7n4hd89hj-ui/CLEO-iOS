@@ -26,11 +26,17 @@ fn get_aslr_offset(image: u32) -> usize {
     function(image)
 }
 
+/// Returns the ASLR slide of the game executable.
+///
+/// The slide comes from the image that `compat::check` identified (MH_EXECUTE named `gtasa` with
+/// the supported UUID). The 2.6.1 code used `min(slide(0), slide(1))`, which picks the wrong
+/// image when an injected library is loaded with a smaller slide.
+///
+/// Panics if called before `compat::check` succeeded; `load()` never runs game code before that.
 pub fn get_game_aslr_offset() -> usize {
-    // Pre iOS 15, game code uses the ALSR slide for image 0. From iOS 15, we have to use image 1.
-    // The value we need is always the smaller of the two, so find that instead of checking the iOS
-    // version.
-    get_aslr_offset(0).min(get_aslr_offset(1))
+    crate::compat::game_image()
+        .map(|image| image.slide)
+        .expect("game address used before the game executable was validated")
 }
 
 #[derive(Debug)]
@@ -95,7 +101,7 @@ impl<FuncType: std::fmt::Debug> Target<FuncType> {
 
 #[macro_export]
 macro_rules! create_hard_target {
-    ($name:ident, $addr:literal, $sig:ty) => {
+    ($name:ident, $addr:expr, $sig:ty) => {
         #[allow(dead_code)]
         pub mod $name {
             #[allow(unused_imports)]
@@ -112,7 +118,7 @@ macro_rules! create_hard_target {
 
 #[macro_export]
 macro_rules! create_soft_target {
-    ($name:ident, $addr:literal, $sig:ty) => {
+    ($name:ident, $addr:expr, $sig:ty) => {
         #[allow(dead_code)]
         pub mod $name {
             #[allow(unused_imports)]
@@ -222,6 +228,16 @@ pub fn hook_objc(
 
         let class = objc::runtime::objc_getClass(class_name_c.into_raw());
 
+        // GTA SA 2.2.21 no longer has some classes that 2.2 had (e.g. LegalSplash,
+        // SCAppDelegate). Without these checks a missing class leads to
+        // `CStr::from_ptr(NULL)` below and crashes the game.
+        if class.is_null() {
+            log::error!(
+                "Class {class_name} does not exist; not hooking [{class_name} {selector}]."
+            );
+            return;
+        }
+
         log::debug!("Found class {class_name}.");
 
         let target_sel = objc::runtime::sel_registerName(selector_c.into_raw());
@@ -230,6 +246,12 @@ pub fn hook_objc(
         log::debug!("Created selectors {selector}/{orig_selector}.");
 
         let target_meth = objc::runtime::class_getInstanceMethod(class, target_sel);
+
+        if target_meth.is_null() {
+            log::error!("[{class_name} {selector}] does not exist; not hooking.");
+            return;
+        }
+
         let target_impl_addr = objc::runtime::method_getImplementation(target_meth) as usize;
 
         log::debug!(
@@ -238,6 +260,11 @@ pub fn hook_objc(
         );
 
         let type_enc = objc::runtime::method_getTypeEncoding(target_meth);
+
+        if type_enc.is_null() {
+            log::error!("[{class_name} {selector}] has no type encoding; not hooking.");
+            return;
+        }
 
         log::debug!(
             "Found target type encoding: {}",

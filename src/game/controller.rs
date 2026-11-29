@@ -43,12 +43,8 @@ pub struct ControllerState {
     pub radio_track_skip: i16,
 }
 
-impl ControllerState {
-    pub fn _has_input(&self) -> bool {
-        // eq: CControllerState::CheckForInput(...)
-        crate::hook::slide::<fn(*const ControllerState) -> bool>(0x100244118)(self)
-    }
-}
+// `_has_input` (CControllerState::CheckForInput, 2.2 address 0x100244118) was never called and
+// has no 2.2.21 mapping, so it was removed.
 
 static UPDATE_COUNTER: AtomicU16 = AtomicU16::new(0);
 
@@ -61,7 +57,7 @@ fn update_pads() {
     crate::call_original!(crate::targets::update_pads);
 
     let (current_state, previous_state) = unsafe {
-        let ptr: *mut ControllerState = crate::hook::slide(0x1007baf5c);
+        let ptr: *mut ControllerState = crate::hook::slide(crate::addr::PADS);
 
         let refs = (ptr.offset(0).as_mut(), ptr.offset(1).as_ref());
 

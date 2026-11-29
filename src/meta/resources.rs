@@ -121,20 +121,38 @@ impl ModResource {
             return Some(ModResource::FileReplacement(path.to_path_buf()));
         }
 
-        let first_component = relative_to_cleo.iter().next().map(Path::new);
+        // A replacement folder is the first path component with an "img" extension. Any
+        // components before it qualify the archive by its directory in the game, e.g.
+        // `CLEO/models/gta_int.img/x.dff` is for `MODELS\\GTA_INT.IMG`, while
+        // `CLEO/gta_int.img/x.dff` names only the file. See `streaming::archive`.
+        let components: Vec<&str> = relative_to_cleo
+            .iter()
+            .filter_map(std::ffi::OsStr::to_str)
+            .collect();
 
-        let is_in_archive = first_component
-            .and_then(std::path::Path::extension)
-            .and_then(std::ffi::OsStr::to_str)
-            .map(|ext| ext.to_lowercase() == "img")
-            .unwrap_or(false);
+        let archive_index = components
+            .iter()
+            .take(components.len().saturating_sub(1))
+            .position(|c| {
+                Path::new(c)
+                    .extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .map(|ext| ext.eq_ignore_ascii_case("img"))
+                    .unwrap_or(false)
+            });
 
-        if is_in_archive {
-            let archive_name = first_component?.file_name()?.to_str()?.to_lowercase();
+        if let Some(index) = archive_index {
+            let archive_name = components[..=index].join("/").to_lowercase();
 
-            let instruction_file_name = format!("put files to go inside {archive_name} here");
+            let instruction_file_name =
+                format!("put files to go inside {} here", components[index]);
+            let legacy_instruction_file_name =
+                format!("put files to go inside {archive_name} here");
 
-            if path.file_name()?.to_str()? == instruction_file_name {
+            let file_name = path.file_name()?.to_str()?;
+            if file_name.eq_ignore_ascii_case(&instruction_file_name)
+                || file_name.eq_ignore_ascii_case(&legacy_instruction_file_name)
+            {
                 // Ignore the instruction file.
                 return None;
             }
@@ -205,60 +223,93 @@ fn create_archive_dirs() {
     // The layout of file replacements can be difficult to explain, especially with the added
     //  complication of replacing files within IMG archives being a different process. In order
     //  to make things easier, we create all the folders for replacement IMG contents for the user.
-    let game_dir = crate::game::loader::get_game_path().expect("Unable to get game path.");
+    //
+    // 2.2.21 keeps its archives in subfolders (TEXDB, MODELS, ANIM, DATA/SCRIPT) and has two
+    //  archives named GTA_INT.IMG, so the folders are created with the archive's directory:
+    //  CLEO/<dir>/<name>.img. Existing top-level CLEO/<name>.img folders keep working when the
+    //  file name is unique.
+    let game_dir = match crate::game::loader::get_game_path() {
+        Some(dir) => dir,
+        None => {
+            log::error!("Unable to get game path; not creating archive folders.");
+            return;
+        }
+    };
 
-    for entry in game_dir.read_dir().expect("Unable to read game directory.") {
-        let entry = if let Err(err) = entry {
-            log::error!("Error reading entry from game directory: {}", err);
-            continue;
-        } else {
-            entry.unwrap()
+    let mut images = vec![];
+    collect_images(&game_dir, &game_dir, 0, &mut images);
+
+    for name_path in images {
+        let mut new_folder_path = find_cleo_dir_path();
+        new_folder_path.push(&name_path);
+
+        let create_instruction_file = |mut path: PathBuf| {
+            path.push(format!(
+                "put files to go inside {} here",
+                name_path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+
+            if path.exists() {
+                return;
+            }
+
+            if let Err(err) = std::fs::File::create(&path) {
+                log::error!("Failed to create instruction file {:?}: {}", path, err);
+            }
         };
 
-        let entry_path = entry.path();
-
-        let extension = if let Some(ext) = entry_path.extension().and_then(|os| os.to_str()) {
-            ext
-        } else {
-            continue;
-        };
-
-        if extension == "img" {
-            let name_path = entry_path.strip_prefix(&game_dir).unwrap();
-            let mut new_folder_path = find_cleo_dir_path();
-            new_folder_path.push(name_path);
-
-            let create_instruction_file = |mut path: PathBuf| {
-                path.push(format!(
-                    "put files to go inside {} here",
-                    name_path.display()
-                ));
-
-                if path.exists() {
-                    return;
-                }
-
-                if let Err(err) = std::fs::File::create(&path) {
-                    log::error!("Failed to create instruction file {:?}: {}", path, err);
-                }
-            };
-
-            if new_folder_path.exists() {
-                if !new_folder_path.is_dir() {
-                    log::error!("Top-level items with an 'img' extension must be directories!");
-                    continue;
-                }
-
-                create_instruction_file(new_folder_path);
-
+        if new_folder_path.exists() {
+            if !new_folder_path.is_dir() {
+                log::error!(
+                    "Items with an 'img' extension in the CLEO folder must be directories!"
+                );
                 continue;
             }
 
-            if let Err(err) = std::fs::create_dir(&new_folder_path) {
-                log::error!("Error creating dir {:?}: {}", new_folder_path, err);
-            }
-
             create_instruction_file(new_folder_path);
+
+            continue;
+        }
+
+        if let Err(err) = std::fs::create_dir_all(&new_folder_path) {
+            log::error!("Error creating dir {:?}: {}", new_folder_path, err);
+            continue;
+        }
+
+        create_instruction_file(new_folder_path);
+    }
+}
+
+/// Collects the paths (relative to `root`) of all `.img` files up to two directories deep.
+fn collect_images(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let entries = match dir.read_dir() {
+        Ok(entries) => entries,
+        Err(err) => {
+            log::error!("Unable to read game directory {:?}: {}", dir, err);
+            return;
+        }
+    };
+
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+
+        if entry_path.is_dir() {
+            if depth < 2 {
+                collect_images(root, &entry_path, depth + 1, out);
+            }
+            continue;
+        }
+
+        let is_img = entry_path
+            .extension()
+            .and_then(|os| os.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("img"))
+            .unwrap_or(false);
+
+        if is_img {
+            if let Ok(relative) = entry_path.strip_prefix(root) {
+                out.push(relative.to_path_buf());
+            }
         }
     }
 }

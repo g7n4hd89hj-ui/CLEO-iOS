@@ -209,7 +209,7 @@ impl CleoScript {
             return;
         }
 
-        let game_time: u32 = hook::deref_global(0x1007d3af8);
+        let game_time: u32 = hook::deref_global(crate::addr::GAME_TIME_MS);
 
         if self.game_script.wakeup_time > game_time {
             // Don't wake up yet.
@@ -250,11 +250,14 @@ impl CleoScript {
 
         // All opcodes >= 0xa8c are handled by a single function.
         if opcode >= 0xa8c {
-            return hook::slide::<Handler>(0x10020980c)(&mut self.game_script, opcode) != 0;
+            return hook::slide::<Handler>(crate::addr::SCRIPT_HIGH_OPCODE_HANDLER)(
+                &mut self.game_script,
+                opcode,
+            ) != 0;
         }
 
         let handler = {
-            let handler_table: *const Handler = hook::slide(0x1005c11d8);
+            let handler_table: *const Handler = hook::slide(crate::addr::SCRIPT_OPCODE_HANDLERS);
 
             // Each function handles 100 commands.
             let handler_index = opcode / 100;
@@ -270,15 +273,19 @@ impl CleoScript {
     }
 
     fn collect_value_args(&mut self, count: u32) {
-        hook::slide::<fn(*mut CleoScript, u32)>(0x1001cf474)(&mut *self, count);
+        hook::slide::<fn(*mut CleoScript, u32)>(crate::addr::SCRIPT_COLLECT_PARAMETERS)(
+            &mut *self, count,
+        );
     }
 
     fn read_variable_arg<T: Copy>(&mut self) -> T {
-        hook::slide::<fn(*mut CleoScript) -> T>(0x1001cfb04)(&mut *self)
+        hook::slide::<fn(*mut CleoScript) -> T>(crate::addr::SCRIPT_GET_VARIABLE_PTR)(&mut *self)
     }
 
     fn update_bool_flag(&mut self, value: bool) {
-        hook::slide::<fn(*mut CleoScript, bool)>(0x1001df890)(&mut *self, value)
+        hook::slide::<fn(*mut CleoScript, bool)>(crate::addr::SCRIPT_UPDATE_COMPARE_FLAG)(
+            &mut *self, value,
+        )
     }
 
     /// Runs any extra code associated with the opcode. Returns true if the extra code
@@ -319,7 +326,7 @@ impl CleoScript {
                 self.collect_value_args(2);
 
                 let (index, value) = {
-                    let args: *const u32 = hook::slide(0x1007ad690);
+                    let args: *const u32 = hook::slide(crate::addr::SCRIPT_PARAMS);
                     (unsafe { args.read() }, unsafe { args.add(1).read() })
                 };
 
@@ -332,7 +339,7 @@ impl CleoScript {
                 self.collect_value_args(1);
 
                 let index = {
-                    let args: *const u32 = hook::slide(0x1007ad690);
+                    let args: *const u32 = hook::slide(crate::addr::SCRIPT_PARAMS);
                     unsafe { args.read() }
                 };
 
@@ -345,7 +352,8 @@ impl CleoScript {
             0x00e1 => {
                 self.collect_value_args(2);
 
-                let zone = unsafe { *hook::slide::<*const u32>(0x1007ad690).add(1) } as usize;
+                let zone = unsafe { *hook::slide::<*const u32>(crate::addr::SCRIPT_PARAMS).add(1) }
+                    as usize;
 
                 let state = if let Some(zone) = touch::Zone::by_number(zone) {
                     touch::TouchInterface::shared().is_zone_pressed(zone)
@@ -362,7 +370,8 @@ impl CleoScript {
                 let destination: *mut i32 = self.read_variable_arg();
                 self.collect_value_args(2);
 
-                let zone = unsafe { *hook::slide::<*const u32>(0x1007ad690) as usize };
+                let zone =
+                    unsafe { *hook::slide::<*const u32>(crate::addr::SCRIPT_PARAMS) as usize };
 
                 let out = if let Some(zone) = touch::Zone::by_number(zone) {
                     touch::TouchInterface::shared().is_zone_pressed(zone) as i32
@@ -554,51 +563,90 @@ fn get_csa_state(script: &CleoScript) -> CsaState {
     }
 }
 
+/// Hook for `CGame::InitialiseWhenRestarting` (2.2.21 replacement for the 2.2 `reset_before_start`
+/// target). Runs on every in-game new game, load game and load from the title screen after the
+/// first game of a launch.
+///
+/// Order inside the original (static analysis of 0x10015197c, not runtime-verified):
+///
+/// 1. 0x1001519ac  `CTimer::Initialise` — zeroes game time (0x100741a10) and the user-pause flag.
+/// 2. 0x100151a00  `ReInitGameObjectVariables`, which itself
+///    - 0x100151684 calls `CTimer::Initialise` again,
+///    - 0x100151728 calls `CTheScripts::StartTestScript`,
+///    - 0x10015172c calls `CTheScripts::Process` — this reaches CLEO's `script_tick` hook, so
+///      CLEO scripts run here.
+/// 3. 0x100151a48  `GenericLoad` when a save is being loaded (game time comes from the save);
+///    on failure: `ShutDownForRestart`, `CTimer::Stop`, `CTimer::Initialise`,
+///    `ReInitGameObjectVariables` again (another `Process` call).
+/// 4. 0x100151af8  `CTimer::Update`.
+///
+/// CLEO's scripts must therefore be reset *before* the original runs; otherwise they would run once
+/// at their stale instruction pointers in step 2. `Script::reset` does not depend on game time
+/// (it rebuilds the script state with wakeup time 0), so resetting before the timer is
+/// re-initialised is safe. The `SCRIPTS` lock must be released before calling the original,
+/// because step 2 re-enters `script_update`, which locks it again (deadlock otherwise).
 fn script_reset() {
-    call_original!(targets::reset_before_start);
-
     load_csa_states();
 
-    let mut scripts = SCRIPTS.lock().unwrap();
+    {
+        let mut scripts = SCRIPTS.lock().unwrap();
 
-    for script in scripts.iter_mut() {
-        match script {
-            Script::Csi(script) => {
-                script.game_script.active = false;
-                script.reset();
-            }
-            Script::Csa { script, state } => {
-                *state = get_csa_state(script);
-                script.game_script.active = state.active();
+        for script in scripts.iter_mut() {
+            match script {
+                Script::Csi(script) => {
+                    script.game_script.active = false;
+                    script.reset();
+                }
+                Script::Csa { script, state } => {
+                    *state = get_csa_state(script);
+                    script.game_script.active = state.active();
 
-                script.reset();
+                    script.reset();
+                }
             }
         }
+
+        // The guard is dropped here, before the original runs.
     }
+
+    call_original!(targets::reset_before_start);
 }
 
+/// Hook for `CGame::Init3`. In 2.2.21 it has one caller (`CGame::Initialise`, 0x100151374), which
+/// runs at most once per launch, but a guard makes the scan run once even if that changes.
 fn init_stage_three(p: usize) {
-    log::info!("Scanning scripts.");
+    static SCANNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    let mut scripts = SCRIPTS.lock().unwrap();
+    if !SCANNED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        log::info!("Scanning scripts.");
 
-    crate::game::scripts::check::check_all(
-        scripts
-            .iter_mut()
-            .map(|script| script.get_cleo_script_mut())
-            .collect(),
-    );
+        let mut scripts = SCRIPTS.lock().unwrap();
 
-    // Add the states to CSA scripts. We have to do this after script checking is complete, because
-    //  `get_csa_state` produces different states for scripts with issues.
-    for script in scripts.iter_mut() {
-        if let Script::Csa { script, state } = script {
-            *state = get_csa_state(script);
-            script.game_script.active = state.active();
+        crate::game::scripts::check::check_all(
+            scripts
+                .iter_mut()
+                .map(|script| script.get_cleo_script_mut())
+                .collect(),
+        );
+
+        // Add the states to CSA scripts. We have to do this after script checking is complete,
+        //  because `get_csa_state` produces different states for scripts with issues.
+        for script in scripts.iter_mut() {
+            if let Script::Csa { script, state } = script {
+                *state = get_csa_state(script);
+                script.game_script.active = state.active();
+            }
         }
+
+        // Release the lock before the original runs: Init3 can reach CTheScripts::Process
+        // (through the loading-screen path), whose hook locks SCRIPTS again.
+        drop(scripts);
+
+        log::info!("Finished scanning scripts. Allowing game to continue loading.");
+    } else {
+        log::warn!("Init3 called again; scripts were already scanned.");
     }
 
-    log::info!("Finished scanning scripts. Allowing game to continue loading.");
     call_original!(crate::targets::init_stage_three, p);
 }
 

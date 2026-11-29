@@ -19,7 +19,7 @@ use itertools::Itertools;
 
 use crate::{call_original, hook};
 
-use super::game::ImageRegion;
+use super::{archive, game::ImageRegion};
 
 #[repr(C)]
 #[derive(Debug)]
@@ -38,7 +38,7 @@ struct StreamingInfo {
 impl StreamingInfo {
     /// Returns the global streaming info slice.
     fn global() -> &'static mut [StreamingInfo] {
-        let array: *mut StreamingInfo = hook::slide(0x1006ac8f4);
+        let array: *mut StreamingInfo = hook::slide(crate::addr::STREAMING_INFO);
 
         // The length is always 26316.
         unsafe { std::slice::from_raw_parts_mut(array, 26316) }
@@ -339,8 +339,16 @@ impl ImageMapper {
 
 /// Stores information about the resource replacements for all images.
 pub struct ReplacementMapper {
-    /// Mappers for the images, keyed by image name.
+    /// Mappers for the replacement folders, keyed by folder key: either a qualified archive key
+    /// (`models/gta_int.img`) or an unqualified file name (`gta3.img`). See `archive.rs`.
     image_mappers: CaseInsensitiveHashMap<ImageMapper>,
+
+    /// For each archive the game has registered, the folder key that applies to it. Archives with
+    /// no applicable (or an ambiguous) folder are absent.
+    archive_folders: HashMap<String, String>,
+
+    /// Keys of every archive the game has opened so far.
+    opened_archives: Vec<String>,
 }
 
 impl ReplacementMapper {
@@ -349,10 +357,63 @@ impl ReplacementMapper {
         lazy_static::lazy_static! {
             static ref MAPPER: Mutex<ReplacementMapper> = Mutex::new(ReplacementMapper {
                 image_mappers: CaseInsensitiveHashMap::new(),
+                archive_folders: HashMap::new(),
+                opened_archives: Vec::new(),
             });
         }
 
         MAPPER.lock().unwrap()
+    }
+
+    /// Records that the game opened the archive with key `archive`.
+    pub fn note_opened_archive(&mut self, archive: &str) {
+        if !self.opened_archives.iter().any(|a| a == archive) {
+            self.opened_archives.push(archive.to_string());
+        }
+    }
+
+    /// Every archive key known to exist: those named in the executable and those opened so far.
+    fn all_archives(&self) -> Vec<String> {
+        let mut all: Vec<String> = crate::addr::KNOWN_ARCHIVES
+            .iter()
+            .map(|p| archive::archive_key(p))
+            .collect();
+        all.extend(self.opened_archives.iter().cloned());
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// Decides which replacement folder applies to `archive` and remembers the decision.
+    /// Returns the folder key, or `None` if no folder applies or the choice is ambiguous.
+    fn bind_archive(&mut self, archive: &str) -> Option<String> {
+        let all = self.all_archives();
+        let mappers = &self.image_mappers;
+        let resolution = archive::resolve(archive, |k| mappers.get(k).is_some(), &all);
+
+        let folder = match resolution {
+            archive::Resolution::Qualified(folder) | archive::Resolution::Unqualified(folder) => {
+                folder
+            }
+            archive::Resolution::Ambiguous { folder, archives } => {
+                log::error!(
+                    "Replacement folder '{}' is ambiguous: these archives share that file name: {}. \
+                     It will not be used for '{}'. Put the files in a folder named after the full \
+                     archive path instead, e.g. 'CLEO/{}'.",
+                    folder,
+                    archives.join(", "),
+                    archive,
+                    archive
+                );
+                return None;
+            }
+            archive::Resolution::None => return None,
+        };
+
+        log::info!("Archive '{archive}' uses replacement folder '{folder}'.");
+        self.archive_folders
+            .insert(archive.to_string(), folder.clone());
+        Some(folder)
     }
 
     /// Registers the contents of `paths` as replacement file paths for the image with name
@@ -402,7 +463,12 @@ impl ReplacementMapper {
     ) -> Result<(), Vec<eyre::Report>> {
         log::info!("Registering entries: {}", image_name.as_ref());
 
-        let mapper = if let Some(mapper) = self.image_mappers.get_mut(image_name.as_ref()) {
+        let folder = self.bind_archive(image_name.as_ref());
+
+        let mapper = if let Some(mapper) = folder
+            .as_ref()
+            .and_then(|folder| self.image_mappers.get_mut(folder.as_str()))
+        {
             mapper
         } else {
             log::info!("No replacements, skipping");
@@ -442,8 +508,9 @@ impl ReplacementMapper {
         image_name: impl AsRef<str>,
         region: ImageRegion,
     ) -> Option<&PathBuf> {
+        let folder = self.archive_folders.get(image_name.as_ref())?;
         self.image_mappers
-            .get(image_name.as_ref())?
+            .get(folder.as_str())?
             .replacement_path(region)
     }
 
@@ -454,7 +521,12 @@ impl ReplacementMapper {
         image_name: impl AsRef<str>,
         region: ImageRegion,
     ) -> Result<usize> {
-        match self.image_mappers.get(image_name.as_ref()) {
+        let mapper = self
+            .archive_folders
+            .get(image_name.as_ref())
+            .and_then(|folder| self.image_mappers.get(folder.as_str()));
+
+        match mapper {
             Some(mapper) => mapper.real_segment_count(region),
             None => Ok(region.size_sectors),
         }
@@ -462,8 +534,10 @@ impl ReplacementMapper {
 
     /// Removes the replacement mapped to `region` in the specified image, if one exists.
     fn remove_replacement(&mut self, image_name: impl AsRef<str>, region: ImageRegion) {
-        if let Some(mapper) = self.image_mappers.get_mut(image_name.as_ref()) {
-            mapper.remove_replacement(region);
+        if let Some(folder) = self.archive_folders.get(image_name.as_ref()) {
+            if let Some(mapper) = self.image_mappers.get_mut(folder.as_str()) {
+                mapper.remove_replacement(region);
+            }
         }
     }
 }
@@ -471,7 +545,8 @@ impl ReplacementMapper {
 /// Ensures that the global streaming buffer is at least as many as `segment_count` segments in
 /// size.
 fn reserve_streaming_buffer(segment_count: usize) {
-    let buf_size_segments = unsafe { &mut *hook::slide::<*mut u32>(0x10072d320) };
+    let buf_size_segments =
+        unsafe { &mut *hook::slide::<*mut u32>(crate::addr::STREAMING_BUFFER_SIZE) };
     *buf_size_segments = (*buf_size_segments).max(segment_count as u32);
 }
 
@@ -522,8 +597,14 @@ fn update_resource_sizes(
     reserve_streaming_buffer(max_entry_size_segments);
 }
 
-/// Opens the image file at `path` and maps its contents into `mapper`.
-fn map_replacements(mapper: &mut ReplacementMapper, path: &str, image_id: u32) -> Result<()> {
+/// Opens the image file at `path` and maps its contents into `mapper`. `image_name` is the
+/// archive key (see `archive.rs`), which identifies the archive by its full game path.
+fn map_replacements(
+    mapper: &mut ReplacementMapper,
+    path: &str,
+    image_name: &str,
+    image_id: u32,
+) -> Result<()> {
     let file = std::fs::File::open(path).wrap_err("Failed to open image file")?;
 
     // Use a buffered reader because we do a lot of small sequential reads.
@@ -539,7 +620,7 @@ fn map_replacements(mapper: &mut ReplacementMapper, path: &str, image_id: u32) -
         identifier
     );
 
-    let image_name = path_name(path)?;
+    let image_name = image_name.to_string();
 
     let entry_count = reader.read_u32::<LittleEndian>()? as usize;
     let entries = DirectoryEntry::read_entries(entry_count, &mut reader)?;
@@ -582,12 +663,25 @@ fn load_cd_directory_hook(path: *const i8, image_id: u32) {
 
     let mut mapper = ReplacementMapper::shared();
 
-    let windows_path = unsafe { CStr::from_ptr(path) }
-        .to_str()
-        .expect("Unable to convert image path to string slice");
+    if path.is_null() {
+        log::error!("LoadCdDirectory called with a null path");
+        return;
+    }
 
-    // Convert the Windows path to a real file path.
-    let path = match crate::game::loader::find_absolute_path(&windows_path.to_lowercase()) {
+    let windows_path = match unsafe { CStr::from_ptr(path) }.to_str() {
+        Ok(p) => p,
+        Err(_) => {
+            log::error!("Image path is not valid UTF-8; replacements skipped for this archive");
+            return;
+        }
+    };
+
+    // Identify the archive by its full game path, not only its file name.
+    let key = archive::archive_key(windows_path);
+    mapper.note_opened_archive(&key);
+
+    // Convert the Windows path to a real file path, keeping its directories.
+    let path = match crate::game::loader::find_absolute_path(&windows_path) {
         Some(path) => path,
         None => {
             log::error!("Unable to resolve image path '{}'", windows_path);
@@ -595,9 +689,10 @@ fn load_cd_directory_hook(path: *const i8, image_id: u32) {
         }
     };
 
-    if let Err(err) = map_replacements(&mut mapper, &path, image_id) {
+    if let Err(err) = map_replacements(&mut mapper, &path, &key, image_id) {
         log::error!(
-            "Encountered error when trying to map replacements for '{}': {:?}",
+            "Encountered error when trying to map replacements for '{}' ({}): {:?}",
+            key,
             path,
             err
         );

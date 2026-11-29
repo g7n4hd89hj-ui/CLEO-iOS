@@ -1,7 +1,9 @@
 //! Code for game systems.
 
+mod cheat_map;
 pub mod cheats;
 mod controller;
+mod cxx_string;
 mod extras;
 pub mod loader;
 pub mod scripts;

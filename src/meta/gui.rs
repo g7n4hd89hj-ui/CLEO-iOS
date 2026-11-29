@@ -235,6 +235,7 @@ pub fn exit_to_homescreen() {
     }
 }
 
+#[allow(dead_code)]
 fn legal_splash_did_load(this: *mut Object, _sel: Sel) {
     log::info!("Setting up splash screen.");
 
@@ -458,6 +459,7 @@ pub fn create_label(
     is fairly insignificant, but on a jailbroken device with crash reporting tools installed,
     the constant crash reports can get annoying.
 */
+#[allow(dead_code)]
 fn persistent_store_coordinator(_this: *mut Object, _sel: Sel) -> *const Object {
     trace!("-[SCAppDelegate persistentStoreCoordinator] called. Returning null to prevent crash.");
     std::ptr::null()
@@ -466,17 +468,8 @@ fn persistent_store_coordinator(_this: *mut Object, _sel: Sel) -> *const Object 
 pub fn init() {
     log::info!("installing GUI hooks...");
 
-    crate::hook::hook_objc(
-        "LegalSplash",
-        "viewDidLoad",
-        "origViewDidLoad",
-        legal_splash_did_load as *const (),
-    );
-
-    crate::hook::hook_objc(
-        "SCAppDelegate",
-        "persistentStoreCoordinator",
-        "origPersistentStoreCoordinator",
-        persistent_store_coordinator as *const (),
-    );
+    // 2.2.21 has neither a `LegalSplash` nor an `SCAppDelegate` class (its app delegate is the
+    // Swift `AppDelegate` / `IOSAppDelegate`), so the 2.6.1 splash-screen hook and the
+    // persistentStoreCoordinator crash fix have nothing to attach to and are not installed.
+    // (hook_objc now refuses missing classes instead of crashing, but there is no reason to try.)
 }

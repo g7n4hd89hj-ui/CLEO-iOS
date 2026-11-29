@@ -39,8 +39,15 @@ jobs:
         run: |
           brew install ldid dpkg
 
+      - name: Run host unit tests for the 2.2.21 port's pure modules
+        # These cover the address registry, section validation, std::string layout, archive
+        # keys and the cheat mapping. They do not test behaviour inside the game.
+        run: |
+          cargo test --manifest-path tools/port-tests/Cargo.toml
+
       - name: Build static library
         run: |
+          # Release build only: the `debug` feature is never used for packages.
           cargo build --target aarch64-apple-ios --release
 
       - name: Link static library to dylib

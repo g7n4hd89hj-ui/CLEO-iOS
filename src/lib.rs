@@ -7,110 +7,93 @@ use objc::runtime::Object;
 use objc::runtime::Sel;
 use std::os::raw::c_char;
 
+mod addr;
+mod compat;
+mod sections;
 mod game;
 mod hook;
 mod logging;
 mod meta;
 
 mod targets {
-    #![allow(clippy::unreadable_literal)]
+    //! Hook targets. Every address comes from `crate::addr` and is validated by `compat::check`
+    //! before any `install` is called.
+    //!
+    //! Targets that 2.6.1 declared but never installed in a release build (legal splash, store
+    //! crash fix, do_game_state, shader writers, load_settings, end_dragging,
+    //! height_above_ceiling) and the obsolete update prompt hook (init_for_title) are removed:
+    //! their 2.2 addresses do not belong to 2.2.21 and must never be hooked.
 
     use super::{c_char, create_hard_target, create_soft_target, Object, Sel};
+    use crate::addr;
+    use crate::game::loader::CxxString;
 
-    create_soft_target!(script_tick, 0x1001d0f40, fn());
+    create_soft_target!(script_tick, addr::SCRIPT_TICK, fn());
 
-    create_soft_target!(process_touch, 0x1004e831c, fn(f32, f32, f64, f32, u64));
+    create_soft_target!(process_touch, addr::PROCESS_TOUCH, fn(f32, f32, f64, f32, u64));
 
     create_soft_target!(
         get_gxt_string,
-        0x10044142c,
+        addr::GET_GXT_STRING,
         fn(usize, *const c_char) -> *const u16
-    );
-
-    create_soft_target!(legal_splash, 0x1000d7cac, fn(*mut Object, sel: Sel));
-    create_soft_target!(legal_splash_german, 0x1000c6b40, fn(*mut Object, sel: Sel));
-
-    create_soft_target!(
-        store_crash_fix,
-        0x100007c1c,
-        fn(*mut Object, Sel) -> *const Object
     );
 
     create_soft_target!(
         button_hack,
-        0x1004ebe70,
+        addr::BUTTON_HACK,
         fn(*const Object, Sel, *mut Object) -> *mut Object
     );
 
-    create_soft_target!(gen_plate, 0x10037ba2c, fn(*mut u8, i32) -> bool);
+    create_soft_target!(gen_plate, addr::GEN_PLATE, fn(*mut u8, i32) -> bool);
 
-    create_soft_target!(idle, 0x100242c20, fn(u64, u64));
+    create_soft_target!(idle, addr::IDLE, fn(u64, u64));
 
-    create_soft_target!(cycles_per_millisecond, 0x10026c9c0, fn() -> u32);
+    // 2.2 hooked GetCyclesPerMillisecond. In 2.2.21 that function is 12 bytes long, too short for
+    // a 16-byte hook patch, so CLEO hooks GetCurrentTimeInCycles (same `fn() -> u32` shape), which
+    // the frame limiter also calls between setting the cap and enforcing it.
+    create_soft_target!(cycles_per_millisecond, addr::CURRENT_TIME_IN_CYCLES, fn() -> u32);
 
-    create_soft_target!(do_game_state, 0x1004b6a54, fn());
+    create_hard_target!(do_cheats, addr::DO_CHEATS, fn());
 
-    create_hard_target!(do_cheats, 0x1001a7f28, fn());
+    // CGame::InitialiseWhenRestarting in 2.2.21 (not the same function as the 2.2 target).
+    create_soft_target!(reset_before_start, addr::RESET_BEFORE_START, fn());
 
-    create_soft_target!(reset_before_start, 0x1002ce55c, fn());
-
+    // 2.2.21 signature: std::string find_absolute_path(int location, std::string& path, int flag).
+    // The std::string result is returned through x8, which only the C ABI guarantees.
     create_soft_target!(
         find_absolute_path,
-        0x1004e4c48,
-        fn(i32, *const u8, i32) -> *const u8
+        addr::FIND_ABSOLUTE_PATH,
+        extern "C" fn(i32, *mut CxxString, i32) -> CxxString
     );
 
-    create_soft_target!(init_for_title, 0x100339b44, fn(*mut u8));
+    create_hard_target!(display_fps, addr::DISPLAY_FPS, fn());
 
-    create_soft_target!(write_fragment_shader, 0x100137528, fn(u32));
-
-    create_soft_target!(write_vertex_shader, 0x100137cd0, fn(u32));
-
-    create_soft_target!(load_settings, 0x1002ce8e4, fn(u64));
-
-    create_hard_target!(display_fps, 0x100241cd8, fn());
-
-    create_soft_target!(update_pads, 0x100244908, fn());
+    create_soft_target!(update_pads, addr::UPDATE_PADS, fn());
 
     create_soft_target!(
         load_cd_directory,
-        0x1002f0e18,
+        addr::LOAD_CD_DIRECTORY,
         fn(*const i8, archive_id: u32)
     );
 
+    // 2.2.21: LoadingScreen(msg1, msg2, msg3). Any of them may be NULL. Soft hook: the original
+    // always updates the loading screen and must keep running.
     create_soft_target!(
-        end_dragging,
-        0x1000cbd08,
-        fn(*const Object, Sel, *mut Object, bool)
-    );
-
-    create_hard_target!(
         loading_messages,
-        0x1002b5a78,
-        fn(*const c_char, *const c_char)
+        addr::LOADING_MESSAGES,
+        fn(*const c_char, *const c_char, *const c_char)
     );
 
-    create_soft_target!(reset_cheats, 0x1001a8194, fn());
+    create_soft_target!(reset_cheats, addr::RESET_CHEATS, fn());
 
-    create_soft_target!(
-        height_above_ceiling,
-        0x1004801e0,
-        fn(usize, f32, usize) -> f32
-    );
-
-    create_soft_target!(init_stage_three, 0x1002f9b20, fn(usize));
+    // CGame::Init3(const char *datFile). Called exactly once per launch.
+    create_soft_target!(init_stage_three, addr::INIT_STAGE_THREE, fn(usize));
 }
 
 #[ctor]
 fn load() {
     // Load the logging system before everything else so we can log from constructors.
     logging::init();
-
-    if hook::can_hook() {
-        log::info!("hook test successful! CLEO should work ok :)");
-    } else {
-        log::error!("hook test failed! CLEO probably won't work :( please report this error!");
-    }
 
     log::info!(
         r#"
@@ -120,16 +103,34 @@ fn load() {
         Made with ❤️ in Great Britain. Proudly written in Rust.
   Check out the GitHub repo at https://github.com/squ1dd13/CLEO-iOS.
  Need support? Join the Discord server! https://discord.gg/cXwkTUasJU
-"#
+
+  UNOFFICIAL PORT for GTA: San Andreas 2.2.21 (executable UUID {}).
+  Not made or supported by squ1dd13. Runtime behaviour is untested.
+"#,
+        addr::SUPPORTED_UUID
     );
 
-    // todo: Log game version.
     log::info!("Cargo package version is {}", env!("CARGO_PKG_VERSION"));
 
-    log::info!(
-        "game ASLR slide is {:#x}",
-        crate::hook::get_game_aslr_offset(),
-    );
+    // Gate: identify the game executable and validate every address before anything touches the
+    // game. On failure, install nothing.
+    match compat::check() {
+        Ok(image) => {
+            log::info!("game executable validated; slide {:#x}", image.slide);
+        }
+        Err(reason) => {
+            log::error!("CLEO is disabled: {reason}");
+            log::error!("No hooks were installed and no game memory was modified.");
+            return;
+        }
+    }
+
+    if hook::can_hook() {
+        log::info!("hook test successful! CLEO should work ok :)");
+    } else {
+        log::error!("hook test failed! CLEO is disabled; no game hooks were installed.");
+        return;
+    }
 
     // Set up CLEO first.
     meta::init();

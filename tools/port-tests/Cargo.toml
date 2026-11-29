@@ -1,0 +1,13 @@
+[package]
+name = "cleo-port-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Host unit tests for the dependency-free modules of the CLEO GTA SA 2.2.21 port"
+
+# No dependencies, so these tests build offline on any host. They exercise only pure code
+# (address registry and section validation, std::string layout, archive keys, cheat mapping).
+# They do not and cannot test behaviour inside the game.
+[dependencies]
+
+[workspace]

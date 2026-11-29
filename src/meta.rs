@@ -8,7 +8,6 @@ pub mod menu;
 pub mod resources;
 pub mod settings;
 pub mod touch;
-mod update;
 
 pub const COPYRIGHT_NAMES: &str =
     "squ1dd13, AYZM, Bruno Melo, Flylarb, ODIN, RAiZOK, tharryz, wewewer1";
@@ -16,12 +15,12 @@ pub const COPYRIGHT_NAMES: &str =
 pub fn init() {
     settings::init();
     language::init();
-    update::init();
     gui::init();
     menu::init();
     touch::init();
     resources::init();
 
-    // Start checking for updates in the background.
-    github::start_update_check_thread();
+    // The 2.6.1 update check and update prompt are removed in the 2.2.21 port: the prompt hooked
+    // 2.2-only menu code (init_for_title and four menu functions with no 2.2.21 mapping), and any
+    // update it offered would be a build for a different game version.
 }

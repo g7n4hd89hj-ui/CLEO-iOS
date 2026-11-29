@@ -34,8 +34,19 @@ impl Cheat {
         }
     }
 
+    /// The cheat's index in the 2.2.21 game tables, or `None` if it is unresolved.
+    /// See `cheat_map.rs`; CLEO's own `index` is kept for menu order and the save file.
+    fn game_index(&self) -> Option<usize> {
+        super::cheat_map::GAME_INDEX[self.index].index()
+    }
+
+    /// `true` if the cheat can be shown and used.
+    fn is_available(&self) -> bool {
+        self.game_index().is_some()
+    }
+
     fn get_function(&self) -> Option<fn()> {
-        let entry_address = 0x10065c358 + (self.index * 8);
+        let entry_address = crate::addr::CHEAT_FUNCTIONS + (self.game_index()? * 8);
         let ptr = hook::slide::<*const *const u64>(entry_address);
 
         // The array pointer shouldn't be null, but we check it just in case.
@@ -52,16 +63,14 @@ impl Cheat {
         }
     }
 
-    fn get_active_mut(&self) -> &'static mut bool {
-        unsafe {
-            hook::slide::<*mut bool>(0x10072dda8 + self.index)
-                .as_mut()
-                .unwrap()
-        }
+    fn get_active_mut(&self) -> Option<&'static mut bool> {
+        let game_index = self.game_index()?;
+
+        unsafe { hook::slide::<*mut bool>(crate::addr::CHEAT_ACTIVE_FLAGS + game_index).as_mut() }
     }
 
     fn is_active(&self) -> bool {
-        *self.get_active_mut()
+        self.get_active_mut().map(|active| *active).unwrap_or(false)
     }
 
     fn queue(&self) {
@@ -80,6 +89,24 @@ impl Cheat {
     }
 
     fn run(&self) {
+        let mapping = super::cheat_map::GAME_INDEX[self.index];
+
+        let Some(game_index) = mapping.index() else {
+            log::error!(
+                "Cheat {} has no known 2.2.21 index; not running it.",
+                self.index
+            );
+            return;
+        };
+
+        if !mapping.is_verified() {
+            log::warn!(
+                "Cheat {} uses a position-only (unverified) mapping to game index {}.",
+                self.index,
+                game_index
+            );
+        }
+
         if let Some(function) = self.get_function() {
             log::info!("Calling cheat function {:?}", function);
             function();
@@ -87,8 +114,9 @@ impl Cheat {
         }
 
         // If the cheat has no function pointer, then we need to toggle its active status.
-        let active = self.get_active_mut();
-        *active = !*active;
+        if let Some(active) = self.get_active_mut() {
+            *active = !*active;
+        }
     }
 }
 
@@ -263,7 +291,8 @@ impl RowData for CheatData {
 
 pub fn tab_data() -> TabData {
     let sorted_cheats: Lazy<Vec<&Cheat>> = Lazy::new(|| {
-        let mut vec: Vec<&Cheat> = CHEATS.iter().by_ref().collect();
+        // Unresolved cheats (see cheat_map.rs) are hidden: their game index is unknown.
+        let mut vec: Vec<&Cheat> = CHEATS.iter().filter(|c| c.is_available()).collect();
 
         vec.sort_by_key(|cheat| {
             if cheat.code.is_empty() {
@@ -322,8 +351,12 @@ fn reset_cheats() {
             }
 
             // Set all the cheat statuses according to the bytes in the file.
+            // The file keeps CLEO's order; each byte is written to the cheat's 2.2.21 slot.
+            // Unresolved cheats are skipped.
             for (i, b) in loaded_bytes.iter().enumerate() {
-                *CHEATS[i].get_active_mut() = b == &1;
+                if let Some(active) = CHEATS[i].get_active_mut() {
+                    *active = b == &1;
+                }
             }
 
             log::info!("Cheats loaded successfully.");
@@ -342,6 +375,8 @@ pub fn init() {
 
 // We have to include the codes because the game doesn't have the array.
 // Android does, though, so I copied the codes from there. The order has been preserved.
+// NOTE (2.2.21 port): this order is CLEO's, not the 2.2.21 game's. `cheat_map::GAME_INDEX`
+// translates each index to the game's tables.
 // The spreadsheet at
 //   https://docs.google.com/spreadsheets/d/1-rmga12W9reALga7fct22tJ-1thxbbsfGiGltK2qgh0/edit?usp=sharing
 //  was very helpful during research, and the page at https://gta.fandom.com/wiki/Cheats_in_GTA_San_Andreas

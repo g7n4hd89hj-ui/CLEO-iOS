@@ -655,7 +655,8 @@ pub fn tab_data() -> menu::TabData {
         Box::new(options.loop_break) as Box<dyn RowData>,
         Box::new(options.language_mode) as Box<dyn RowData>,
         Box::new(options.menu_gesture) as Box<dyn RowData>,
-        Box::new(options.release_channel) as Box<dyn RowData>,
+        // The release channel row is removed with the update check (2.2.21 port). The
+        // `release_channel` field stays in `Options` so existing settings files still load.
     ];
 
     menu::TabData {

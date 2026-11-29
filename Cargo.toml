@@ -1,9 +1,9 @@
 [package]
 name = "cleo"
-version = "2.6.1"
+version = "2.6.2"
 authors = ["squ1dd13 <squ1dd13dev@gmail.com>"]
 edition = "2021"
-description = "CLEO SA for iOS"
+description = "CLEO SA for iOS - unofficial port for GTA SA 2.2.21 only"
 publish = false
 
 [lib]

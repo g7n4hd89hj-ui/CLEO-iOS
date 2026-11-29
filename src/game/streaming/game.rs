@@ -11,17 +11,17 @@ pub struct Semaphore;
 impl Semaphore {
     /// Creates a new semaphore using game code and returns a mutable reference to it.
     pub fn new_mut() -> &'static mut Semaphore {
-        hook::slide::<fn() -> &'static mut Semaphore>(0x1004e8b18)()
+        hook::slide::<fn() -> &'static mut Semaphore>(crate::addr::OS_SEMAPHORE_CREATE)()
     }
 
     /// Blocks until the semaphore count becomes greater than zero, then decrements it and returns.
     pub fn wait(&mut self) {
-        hook::slide::<fn(&mut Semaphore)>(0x1004e8b84)(self);
+        hook::slide::<fn(&mut Semaphore)>(crate::addr::OS_SEMAPHORE_WAIT)(self);
     }
 
     /// Increments the semaphore count.
     pub fn post(&mut self) {
-        hook::slide::<fn(&mut Semaphore)>(0x1004e8b5c)(self);
+        hook::slide::<fn(&mut Semaphore)>(crate::addr::OS_SEMAPHORE_POST)(self);
     }
 }
 
@@ -32,7 +32,7 @@ pub struct GameMutex;
 impl GameMutex {
     /// Creates a new mutex using game code and returns a mutable reference to it.
     pub fn new_mut() -> &'static mut GameMutex {
-        hook::slide::<fn(usize) -> &'static mut GameMutex>(0x1004e8a5c)(0x0)
+        hook::slide::<fn(usize) -> &'static mut GameMutex>(crate::addr::OS_MUTEX_CREATE)(0x0)
     }
 
     /// Locks the mutex, blocking if necessary.
@@ -63,7 +63,8 @@ impl FilePointer {
 
     /// Opens the file at `path` (in `data_area`) with `mode`.
     pub fn open(path: &CStr, data_area: u64, mode: u64) -> Result<FilePointer> {
-        let func: fn(u64, &mut FilePointer, *const i8, u64) = hook::slide(0x1004e4f94);
+        let func: fn(u64, &mut FilePointer, *const i8, u64) =
+            hook::slide(crate::addr::OS_FILE_OPEN);
 
         // Create a null pointer for the function to overwrite with the new file pointer.
         let mut handle = FilePointer(std::ptr::null_mut());
@@ -86,54 +87,102 @@ impl FilePointer {
 
     /// Reads `count` bytes from the file and stores them at `output`.
     pub fn read(self, output: *mut u8, count: usize) -> u32 {
-        hook::slide::<fn(FilePointer, *mut u8, usize) -> u32>(0x1004e5300)(self, output, count)
+        hook::slide::<fn(FilePointer, *mut u8, usize) -> u32>(crate::addr::OS_FILE_READ)(
+            self, output, count,
+        )
     }
 
     /// Seeks `position` bytes from the start of the file.
     pub fn seek_to(self, position: usize) -> u32 {
-        hook::slide::<fn(FilePointer, usize) -> u32>(0x1004e51dc)(self, position)
+        hook::slide::<fn(FilePointer, usize) -> u32>(crate::addr::OS_FILE_SEEK)(self, position)
     }
 }
 
-/// The game's queue type.
-#[repr(C)]
-#[derive(Debug)]
+/// The game's stream request queue.
+///
+/// In 2.2 the queue was one struct `{ data, head, tail, capacity }`. In 2.2.21 the same four
+/// values are separate globals (batch 1, entry #65), which unhooked game code also reads:
+///
+/// | field    | type       | address                         |
+/// |----------|------------|---------------------------------|
+/// | head     | `u32`      | `addr::STREAM_QUEUE_HEAD`       |
+/// | tail     | `u32`      | `addr::STREAM_QUEUE_TAIL`       |
+/// | capacity | `u32`      | `addr::STREAM_QUEUE_CAPACITY`   |
+/// | items    | `*mut i32` | `addr::STREAM_QUEUE_ITEMS`      |
+///
+/// `CdStreamShutdown` (0x100219a20) frees `items` with `free`, so it must come from `malloc`.
+/// Writing the old 24-byte struct at the head address would overwrite tail, capacity and the
+/// global stream position at 0x1005094e4.
+#[derive(Debug, Clone, Copy)]
 pub struct Queue {
-    data: *mut i32,
-    head: u32,
-    tail: u32,
-    capacity: u32,
+    head: *mut u32,
+    tail: *mut u32,
+    capacity: *mut u32,
+    items: *mut *mut i32,
 }
 
 impl Queue {
-    pub fn with_capacity(capacity: u32) -> Queue {
+    /// Returns a view of the game's queue globals.
+    pub fn global() -> Queue {
         Queue {
-            data: unsafe { libc::malloc(capacity as usize * 4).cast() },
-            head: 0,
-            tail: 0,
-            capacity,
+            head: hook::slide(crate::addr::STREAM_QUEUE_HEAD),
+            tail: hook::slide(crate::addr::STREAM_QUEUE_TAIL),
+            capacity: hook::slide(crate::addr::STREAM_QUEUE_CAPACITY),
+            items: hook::slide(crate::addr::STREAM_QUEUE_ITEMS),
         }
+    }
+
+    /// Allocates the item buffer and resets the queue, as the game's own initialiser does.
+    pub fn init_global(capacity: u32) -> Queue {
+        assert!(capacity > 0, "stream queue capacity must be non-zero");
+
+        let queue = Queue::global();
+        let items: *mut i32 = unsafe { libc::calloc(capacity as usize, 4).cast() };
+        assert!(!items.is_null(), "failed to allocate the stream queue");
+
+        unsafe {
+            queue.items.write_volatile(items);
+            queue.capacity.write_volatile(capacity);
+            queue.head.write_volatile(0);
+            queue.tail.write_volatile(0);
+        }
+
+        queue
     }
 
     pub fn add(&mut self, value: i32) {
         unsafe {
-            self.data.offset(self.tail as isize).write(value);
+            let tail = self.tail.read_volatile();
+            let capacity = self.capacity.read_volatile();
+            self.items
+                .read_volatile()
+                .add(tail as usize)
+                .write_volatile(value);
+            self.tail.write_volatile((tail + 1) % capacity);
         }
-
-        self.tail = (self.tail + 1) % self.capacity;
     }
 
     pub fn first(&self) -> i32 {
-        if self.head == self.tail {
-            -1
-        } else {
-            unsafe { self.data.offset(self.head as isize).read() }
+        unsafe {
+            let head = self.head.read_volatile();
+            if head == self.tail.read_volatile() {
+                -1
+            } else {
+                self.items
+                    .read_volatile()
+                    .add(head as usize)
+                    .read_volatile()
+            }
         }
     }
 
     pub fn remove_first(&mut self) {
-        if self.head != self.tail {
-            self.head = (self.head + 1) % self.capacity;
+        unsafe {
+            let head = self.head.read_volatile();
+            if head != self.tail.read_volatile() {
+                self.head
+                    .write_volatile((head + 1) % self.capacity.read_volatile());
+            }
         }
     }
 }
@@ -147,20 +196,19 @@ pub(super) struct GlobalStreamQueue {
     semaphore_ref: &'static mut Semaphore,
 
     /// The global queue of stream indices that represent the streams in this queue.
-    index_queue_ref: &'static mut Queue,
+    index_queue_ref: Queue,
 }
 
 impl GlobalStreamQueue {
     /// Initialises the global queue.
     pub fn init() {
-        let queue = Queue::with_capacity(Stream::global_count() + 1);
+        Queue::init_global(Stream::global_count() + 1);
         let semaphore = Semaphore::new_mut();
 
-        let global_queue_ptr = hook::slide::<*mut Queue>(0x100939120);
-        let global_semaphore_loc_ptr: *mut *mut Semaphore = hook::slide(0x1006ac8e0);
+        let global_semaphore_loc_ptr: *mut *mut Semaphore =
+            hook::slide(crate::addr::STREAM_SEMAPHORE);
 
         unsafe {
-            *global_queue_ptr = queue;
             *global_semaphore_loc_ptr = semaphore;
         }
     }
@@ -169,12 +217,12 @@ impl GlobalStreamQueue {
     pub fn global() -> GlobalStreamQueue {
         GlobalStreamQueue {
             semaphore_ref: unsafe {
-                hook::deref_global::<*mut Semaphore>(0x1006ac8e0)
+                hook::deref_global::<*mut Semaphore>(crate::addr::STREAM_SEMAPHORE)
                     .as_mut()
                     .unwrap()
             },
 
-            index_queue_ref: unsafe { hook::slide::<*mut Queue>(0x100939120).as_mut().unwrap() },
+            index_queue_ref: Queue::global(),
         }
     }
 
@@ -300,12 +348,12 @@ impl Stream {
 
     /// Returns a mutable reference to the global stream count.
     fn count_mut() -> &'static mut u32 {
-        unsafe { &mut *hook::slide::<*mut u32>(0x100939110) }
+        unsafe { &mut *hook::slide::<*mut u32>(crate::addr::STREAM_COUNT) }
     }
 
     /// Returns the global stream count.
     pub fn global_count() -> u32 {
-        hook::deref_global(0x100939110)
+        hook::deref_global(crate::addr::STREAM_COUNT)
     }
 
     /// Returns a pointer to a block of allocated memory of a suitable size for storing `count`
@@ -328,7 +376,7 @@ impl Stream {
 
         // Allocate the stream array.
         unsafe {
-            let stream_array_pointer: *mut *mut Stream = hook::slide(0x100939118);
+            let stream_array_pointer: *mut *mut Stream = hook::slide(crate::addr::STREAM_ARRAY);
             *stream_array_pointer = Stream::allocate_streams(count);
         }
 
@@ -342,8 +390,9 @@ impl Stream {
 
     /// Returns a mutable slice of the game's streams.
     pub fn streams() -> &'static mut [Stream] {
-        let stream_array: *mut Stream = hook::deref_global(0x100939118);
-        let stream_count: usize = unsafe { *hook::slide::<*mut i32>(0x100939110) } as usize;
+        let stream_array: *mut Stream = hook::deref_global(crate::addr::STREAM_ARRAY);
+        let stream_count: usize =
+            unsafe { *hook::slide::<*mut i32>(crate::addr::STREAM_COUNT) } as usize;
 
         unsafe { std::slice::from_raw_parts_mut(stream_array, stream_count) }
     }
@@ -353,7 +402,8 @@ impl Stream {
         let source = StreamSource::new(image_index as u8, region.offset_sectors as u32);
 
         unsafe {
-            hook::slide::<*mut u32>(0x100939240).write(source.0 + region.size_sectors as u32);
+            hook::slide::<*mut u32>(crate::addr::STREAM_GLOBAL_POSITION)
+                .write(source.0 + region.size_sectors as u32);
         }
     }
 

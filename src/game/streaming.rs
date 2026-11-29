@@ -4,6 +4,7 @@
 // hack: The `stream` module is messy, poorly documented and full of hacky code.
 // bug: Opcode 0x04ee seems to break when animations have been swapped.
 
+pub mod archive;
 mod game;
 mod load;
 mod stream;

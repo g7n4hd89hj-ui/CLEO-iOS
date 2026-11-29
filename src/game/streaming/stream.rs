@@ -5,6 +5,7 @@ use eyre::{Context, Result};
 use crate::hook;
 
 use super::{
+    archive,
     game::{FilePointer, GlobalStreamQueue, ImageRegion, Stream, StreamSource},
     load::ReplacementMapper,
 };
@@ -43,7 +44,18 @@ impl Image {
         // string terminates in the right place.
         let path_chars = name.as_ref().to_bytes_with_nul();
 
-        // Copy the image name into game memory.
+        // Copy the image name into game memory. The game's slots are 64 bytes; never overflow.
+        if path_chars.len() > self.name_bytes.len() {
+            log::error!(
+                "Image path is {} bytes, longer than the game's 64-byte slot; truncating",
+                path_chars.len()
+            );
+            let n = self.name_bytes.len() - 1;
+            self.name_bytes[..n].copy_from_slice(&path_chars[..n]);
+            self.name_bytes[n] = 0;
+            return;
+        }
+
         self.name_bytes[..path_chars.len()].copy_from_slice(path_chars);
     }
 
@@ -75,7 +87,11 @@ impl Image {
 
         // Update the image data.
         image.set_file_handle(opened_handle);
-        image.set_name(path);
+        image.set_name(&path);
+
+        if let Ok(game_path) = path.as_ref().to_str() {
+            ReplacementMapper::shared().note_opened_archive(&archive::archive_key(game_path));
+        }
 
         Ok(index)
     }
@@ -90,19 +106,20 @@ impl Image {
 
     /// Returns a slice of mutable references to the game's image name character arrays.
     fn image_name_bytes() -> &'static mut [[u8; 64]] {
-        let image_name_arr: *mut [u8; 64] = hook::slide(0x1006ac0e0);
+        let image_name_arr: *mut [u8; 64] = hook::slide(crate::addr::STREAM_IMAGE_NAMES);
 
-        unsafe { std::slice::from_raw_parts_mut(image_name_arr, 32) }
+        unsafe { std::slice::from_raw_parts_mut(image_name_arr, crate::addr::IMAGE_SLOTS) }
     }
 
-    /// Returns the name of the image.
-    fn name(&self) -> &str {
+    /// Returns the archive key of the image: its full game path, normalised (see `archive.rs`).
+    /// 2.6.1 used only the file name, which is ambiguous in 2.2.21 (two `GTA_INT.IMG`).
+    fn name(&self) -> String {
         let windows_path = CStr::from_bytes_until_nul(self.name_bytes)
-            .unwrap()
-            .to_str()
-            .expect("Invalid UTF8 in image name");
+            .ok()
+            .and_then(|c| c.to_str().ok())
+            .unwrap_or("");
 
-        windows_path.split('\\').last().unwrap()
+        archive::archive_key(windows_path)
     }
 }
 
@@ -114,9 +131,10 @@ struct ImageHandle(FilePointer);
 impl ImageHandle {
     /// Returns a slice of mutable references to the game's image handles.
     fn handles() -> &'static mut [ImageHandle] {
-        let image_handle_ptrs: *mut ImageHandle = hook::slide(0x100939140);
+        let image_handle_ptrs: *mut ImageHandle = hook::slide(crate::addr::STREAM_IMAGE_HANDLES);
 
-        unsafe { std::slice::from_raw_parts_mut(image_handle_ptrs, 8) }
+        // 2.2.21 has 32 image handle slots (2.2 had 8). CdStreamInit clears all 32.
+        unsafe { std::slice::from_raw_parts_mut(image_handle_ptrs, crate::addr::IMAGE_SLOTS) }
     }
 
     /// Returns the `Image` that this handle is from.
@@ -251,26 +269,27 @@ impl Stream {
 /// Launches the streaming thread with our custom behaviour.
 fn launch_streaming_thread() {
     // Get a function pointer for `OS_ThreadLaunch`.
-    let launch =
-        hook::slide::<fn(fn(usize), usize, u32, *const u8, i32, u32) -> *mut u8>(0x1004e8888);
+    let launch = hook::slide::<fn(fn(usize), usize, u32, *const u8, i32, u32) -> *mut u8>(
+        crate::addr::OS_THREAD_LAUNCH,
+    );
 
     // Launch the thread using our own function instead of the game's streaming thread function. I
     // don't know what all of the parameters for `OS_ThreadLaunch` are, and I can't be bothered to
     // find out. The "unknown" values are just what the game uses.
     let thread = launch(
         streaming_thread_hook,
-        0x0,                      // unknown
-        3,                        // unknown
-        hook::slide(0x10058a2eb), // name - "CdStream" here
-        0,                        // unknown
-        3,                        // priority
+        0x0,                                             // unknown
+        3,                                               // unknown
+        hook::slide(crate::addr::CD_STREAM_THREAD_NAME), // name - "CdStream" here
+        0,                                               // unknown
+        3,                                               // priority
     );
 
     if thread.is_null() {
         panic!("Failed to start streaming thread!");
     }
 
-    let global_stream_thread: *mut *mut u8 = hook::slide(0x100939138);
+    let global_stream_thread: *mut *mut u8 = hook::slide(crate::addr::STREAM_THREAD);
 
     unsafe {
         global_stream_thread.write(thread);
@@ -375,14 +394,16 @@ fn stream_open_hook(path: *const i8, _: bool) -> i32 {
 
 /// Hooks the streaming system.
 pub fn hook() {
-    const CD_STREAM_INIT: hook::Target<fn(i32)> = hook::Target::Address(0x100177eb8);
+    const CD_STREAM_INIT: hook::Target<fn(i32)> =
+        hook::Target::Address(crate::addr::CD_STREAM_INIT);
     CD_STREAM_INIT.hook_hard(stream_init_hook);
 
     type StreamReadFn = fn(u32, *mut u8, StreamSource, u32) -> bool;
-    const CD_STREAM_READ: hook::Target<StreamReadFn> = hook::Target::Address(0x100178048);
+    const CD_STREAM_READ: hook::Target<StreamReadFn> =
+        hook::Target::Address(crate::addr::CD_STREAM_READ);
     CD_STREAM_READ.hook_hard(stream_read_hook);
 
     const CD_STREAM_OPEN: hook::Target<fn(*const i8, bool) -> i32> =
-        hook::Target::Address(0x1001782b0);
+        hook::Target::Address(crate::addr::CD_STREAM_OPEN);
     CD_STREAM_OPEN.hook_hard(stream_open_hook);
 }
