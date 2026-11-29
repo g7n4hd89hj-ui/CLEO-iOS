@@ -96,7 +96,7 @@ fn load() {
     // Announce in the system log first, before anything that could fail, so that it is always
     // possible to tell whether CLEO was loaded into the game at all.
     syslog::write(&format!(
-        "{} (port gta2.2.21.3) loaded into {} (pid {}); HOME={}; TMPDIR={}",
+        "{} (port gta2.2.21.4) loaded into {} (pid {}); HOME={}; TMPDIR={}",
         env!("CARGO_PKG_VERSION"),
         std::env::current_exe()
             .map(|p| p.display().to_string())

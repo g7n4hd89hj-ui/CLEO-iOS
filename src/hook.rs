@@ -176,6 +176,12 @@ pub fn can_hook() -> bool {
     // makes them too small to hook. A log message is included in each to add some extra
     // instructions.
 
+    // `test_function` must really be called through its address. With the current compiler the
+    // release build inlined both direct calls below, so the check never reached the hooked
+    // function and always reported failure (seen on the device: "hook test failed"). Forbid
+    // inlining, and call through a function pointer hidden behind `black_box` so the optimiser
+    // can't replace the call's result with the constant `false` either.
+    #[inline(never)]
     fn test_function() -> bool {
         log::warn!("unhooked implementation running");
 
@@ -183,7 +189,12 @@ pub fn can_hook() -> bool {
         false
     }
 
-    if test_function() {
+    fn call_test_function() -> bool {
+        let function: fn() -> bool = std::hint::black_box(test_function as fn() -> bool);
+        function()
+    }
+
+    if call_test_function() {
         // Test function already hooked, so we assume that hooking works (since it clearly worked
         // at one point). This would be invalid if the hooking library worked once but doesn't work
         // again for some reason, but that's unlikely to happen.
@@ -200,7 +211,7 @@ pub fn can_hook() -> bool {
     Target::NoSlideAddress(test_function as usize).hook_hard(hooked_impl as usize);
 
     // If the hook failed, this will return `false` as normal.
-    test_function()
+    call_test_function()
 }
 
 // hack: this is a really shit API. it's just here until `hook` gets rewritten from the ground up.

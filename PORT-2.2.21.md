@@ -166,3 +166,23 @@ If no `CLEO:` line appears when the game starts, CLEO was not loaded into the pr
 
 Packaging: the workflow now builds the .deb with `chmod 0755` on the package root and
 `dpkg-deb --root-owner-group`, so installed files are owned by root instead of the CI user.
+
+## 2.6.2~gta2.2.21.4: hook self-test fixed (first on-device result)
+
+First on-device run of .3 (system log):
+
+    CLEO: 2.6.2 (port gta2.2.21.3) loaded into .../gtasa.app/gtasa
+    CLEO: log file: /private/var/mobile/Containers/Data/Application/1A17B690-.../Documents/CLEO/cleo.log
+    CLEO: game executable validated (UUID matches 2.2.21)
+    CLEO: disabled: hook test failed; no hooks installed
+
+So ElleKit injects CLEO, the log file is created, and the UUID gate passes on the real device.
+
+The hook test failure was a false negative in the test itself. Disassembly of the .3 dylib
+showed that `can_hook` never calls `test_function`: the compiler inlined both direct calls, so
+hooking the out-of-line copy could not change their result. `dobby_rs::hook` returned Ok (an
+error would have panicked and been logged). The test now uses `#[inline(never)]` and calls the
+function through a `black_box`-ed pointer.
+
+Not yet verified: that the patched code runs on this device (the fixed test checks exactly
+that), and every game hook's runtime behaviour.
