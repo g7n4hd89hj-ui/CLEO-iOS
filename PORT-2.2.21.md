@@ -186,3 +186,33 @@ function through a `black_box`-ed pointer.
 
 Not yet verified: that the patched code runs on this device (the fixed test checks exactly
 that), and every game hook's runtime behaviour.
+
+## 2.6.2~gta2.2.21.5: CLEO-handled script opcodes passed the wrong pointer to the game
+
+On-device report (gta2.2.21.4): the game crashed as soon as a CSI script using touch input was
+started from the menu. Scripts without these opcodes ran normally.
+
+Cause, verified by disassembling the installed .4 dylib (sha256 afd1c43a…) and the 2.2.21
+executable:
+
+- `CleoScript` had no `#[repr(C)]`. rustc placed `bytes` at +0x00, `name` at +0x18 and `issue` at
+  +0x30, so `game_script` sits at +0x48 (`update_once` reads the instruction pointer at
+  `[x0+0x68]`). The unmodified upstream 2.6.1 source built with the same toolchain has the same
+  layout, so this is an upstream bug exposed by the compiler, not a port regression.
+- For 00E1, 0DDC, 0DDD and 0DE0, CLEO calls the game's `CollectParameters` (0x1000da8f8),
+  `GetPointerToScriptVariable` (0x1000daf90) and `UpdateCompareFlag` (0x100100428) with
+  `x0 = CleoScript*`, not `&game_script`.
+- The game reads and advances the instruction pointer at `[x0+0x20]`, which is the heap pointer of
+  the script's name string. So it parses the name text as bytecode, overwrites the string's
+  pointer, and writes the condition result into the script's local variables.
+- The real instruction pointer stays on the opcode's arguments, and the next update executes them
+  as opcodes. 0DDD and 0DE0 also write their result through a pointer decoded from the name text.
+
+Fix: the three helpers now pass `&mut self.game_script`. `CleoScript` is `#[repr(C)]` with
+`game_script` first. Compile-time assertions check `game_script` at offset 0 and the
+`CRunningScript` offsets the game uses (ip 0x20, locals 0x6c, bool flag 0x115, condition count
+0x120, not flag 0x122, is_mission 0x12c).
+
+Not yet verified: on-device behaviour of the rebuilt dylib. After the CI build, the dylib should be
+disassembled to confirm that the 00E1 path passes the same pointer `update_once` uses for the
+instruction pointer.

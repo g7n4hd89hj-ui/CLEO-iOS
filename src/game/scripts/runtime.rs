@@ -90,6 +90,11 @@ impl GameScript {
 
 /// A wrapper for game-compatible script structures that allows use with both game code and CLEO
 /// code.
+///
+/// `repr(C)` keeps `game_script` at offset 0 as a second line of defence: game code is always
+/// given `&mut self.game_script`, but if a `CleoScript*` ever reaches the game again it will still
+/// point at a valid `CRunningScript`.
+#[repr(C)]
 #[derive(Debug)]
 pub struct CleoScript {
     game_script: GameScript,
@@ -109,6 +114,19 @@ pub struct CleoScript {
     /// A hash of the script's bytes. This hash can be used to identify the script.
     pub hash: u64,
 }
+
+// Compile-time checks of the layout the game relies on (offsets verified against the 2.2.21
+// interpreter: ip at +0x20, locals at +0x6c, bool flag +0x115, condition count +0x120,
+// not flag +0x122, is_mission +0x12c).
+const _: () = {
+    assert!(std::mem::offset_of!(CleoScript, game_script) == 0);
+    assert!(std::mem::offset_of!(GameScript, ip) == 0x20);
+    assert!(std::mem::offset_of!(GameScript, locals) == 0x6c);
+    assert!(std::mem::offset_of!(GameScript, bool_flag) == 0x115);
+    assert!(std::mem::offset_of!(GameScript, condition_count) == 0x120);
+    assert!(std::mem::offset_of!(GameScript, not_flag) == 0x122);
+    assert!(std::mem::offset_of!(GameScript, is_mission) == 0x12c);
+};
 
 impl CleoScript {
     fn new(bytes: Vec<u8>, name: String) -> CleoScript {
@@ -272,19 +290,34 @@ impl CleoScript {
         handler(&mut self.game_script, opcode) != 0
     }
 
+    // The game's helpers below take a `CRunningScript*` (our `GameScript`): they read and advance
+    // the instruction pointer at +0x20 and write the condition result at +0x115. They must be given
+    // a pointer to `game_script`, never to `CleoScript` itself. Before 2.2.21.5 they were given
+    // `&mut *self` (a `CleoScript*`). Without `#[repr(C)]`, rustc placed `game_script` at +0x48
+    // (verified in the 2.2.21.4 and unmodified 2.6.1 dylibs). The game therefore parsed the
+    // script's *name* string as bytecode, overwrote that string's heap pointer, and left the real
+    // instruction pointer on the arguments of 00E1/0DDC/0DDD/0DE0, which were then executed as
+    // opcodes. Every script using one of those four opcodes crashed or corrupted memory.
+    fn game_script_ptr(&mut self) -> *mut GameScript {
+        &mut self.game_script
+    }
+
     fn collect_value_args(&mut self, count: u32) {
-        hook::slide::<fn(*mut CleoScript, u32)>(crate::addr::SCRIPT_COLLECT_PARAMETERS)(
-            &mut *self, count,
+        let script = self.game_script_ptr();
+        hook::slide::<fn(*mut GameScript, u32)>(crate::addr::SCRIPT_COLLECT_PARAMETERS)(
+            script, count,
         );
     }
 
     fn read_variable_arg<T: Copy>(&mut self) -> T {
-        hook::slide::<fn(*mut CleoScript) -> T>(crate::addr::SCRIPT_GET_VARIABLE_PTR)(&mut *self)
+        let script = self.game_script_ptr();
+        hook::slide::<fn(*mut GameScript) -> T>(crate::addr::SCRIPT_GET_VARIABLE_PTR)(script)
     }
 
     fn update_bool_flag(&mut self, value: bool) {
-        hook::slide::<fn(*mut CleoScript, bool)>(crate::addr::SCRIPT_UPDATE_COMPARE_FLAG)(
-            &mut *self, value,
+        let script = self.game_script_ptr();
+        hook::slide::<fn(*mut GameScript, bool)>(crate::addr::SCRIPT_UPDATE_COMPARE_FLAG)(
+            script, value,
         )
     }
 
