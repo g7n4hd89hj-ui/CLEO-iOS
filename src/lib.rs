@@ -125,6 +125,7 @@ fn load() {
     );
 
     log::info!("Cargo package version is {}", env!("CARGO_PKG_VERSION"));
+    log::info!("Port build: gta2.2.21.5 (CLEO-handled script opcodes pass the CRunningScript pointer)");
 
     // Gate: identify the game executable and validate every address before anything touches the
     // game. On failure, install nothing.
