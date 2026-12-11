@@ -96,7 +96,7 @@ fn load() {
     // Announce in the system log first, before anything that could fail, so that it is always
     // possible to tell whether CLEO was loaded into the game at all.
     syslog::write(&format!(
-        "{} (port gta2.2.21.5) loaded into {} (pid {}); HOME={}; TMPDIR={}",
+        "{} (port gta2.2.21.6) loaded into {} (pid {}); HOME={}; TMPDIR={}",
         env!("CARGO_PKG_VERSION"),
         std::env::current_exe()
             .map(|p| p.display().to_string())
@@ -125,7 +125,7 @@ fn load() {
     );
 
     log::info!("Cargo package version is {}", env!("CARGO_PKG_VERSION"));
-    log::info!("Port build: gta2.2.21.5 (CLEO-handled script opcodes pass the CRunningScript pointer)");
+    log::info!("Port build: gta2.2.21.6 (CLEO scripts run after CTheScripts::Process)");
 
     // Gate: identify the game executable and validate every address before anything touches the
     // game. On failure, install nothing.

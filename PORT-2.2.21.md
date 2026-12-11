@@ -216,3 +216,28 @@ Fix: the three helpers now pass `&mut self.game_script`. `CleoScript` is `#[repr
 Not yet verified: on-device behaviour of the rebuilt dylib. After the CI build, the dylib should be
 disassembled to confirm that the 00E1 path passes the same pointer `update_once` uses for the
 instruction pointer.
+
+## 2.6.2~gta2.2.21.6: CLEO scripts run after CTheScripts::Process
+
+On-device report (gta2.2.21.5): a CLEO script's `draw_rect` (038E) never appeared, although the
+script ran and its help messages showed.
+
+Cause, verified by disassembling the 2.2.21 executable and the installed .5 dylib:
+
+- `draw_rect` adds an entry to the script rectangle list: 128 slots at 0x100723a04, count at
+  0x100725804. `DrawScriptSpritesAndRectangles` (0x1000db164, called from the HUD every frame) draws
+  every slot of type 1-5.
+- At its start, `CTheScripts::Process` (0x1000dc3b4) empties that list, and the script text list,
+  whenever the `use_text_commands` flag (0x1007239fe) is set (0x1000dc6e0..0x1000dc7e0). Scripts must
+  set that flag to draw, because `draw_rect` has no limit check and an uncleared list would overflow.
+- CLEO's `script_update` ran all CLEO scripts first and then called the original `Process` (.5:
+  loop at 0x61440.., then `blr` to `script_tick::ORIGINAL` at 0x617a4). Everything a CLEO script
+  drew was erased before the frame was rendered.
+
+Fix: `script_update` calls the original `Process` first, then runs CLEO scripts. Only the order
+changes:
+- `script_reset` still resets CLEO scripts before `CGame::InitialiseWhenRestarting` re-enters
+  `Process`;
+- the `SCRIPTS` lock is still not held while the original runs.
+
+Not yet verified: on-device behaviour of the rebuilt dylib.

@@ -522,8 +522,13 @@ pub fn load_invoked_script(path: &impl AsRef<std::path::Path>) -> eyre::Result<(
 }
 
 fn script_update() {
-    Script::update_all(&mut SCRIPTS.lock().unwrap());
+    // The game's own scripts run first, then CLEO's. `CTheScripts::Process` begins by emptying the
+    // script rectangle/sprite/text lists whenever `use_text_commands` (03F0) is set
+    // (0x1000dc6e0..0x1000dc7e0 in 2.2.21). Before 2.2.21.6 CLEO scripts ran before it, so anything
+    // they drew was erased in the same frame and never rendered. Running them afterwards matches
+    // PC CLEO, where custom scripts run inside the game's script loop after that step.
     call_original!(targets::script_tick);
+    Script::update_all(&mut SCRIPTS.lock().unwrap());
 }
 
 static SAVED_STATES: Lazy<Mutex<HashMap<u64, CsaState>>> = Lazy::new(|| Mutex::new(HashMap::new()));
