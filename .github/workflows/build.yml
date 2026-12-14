@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'macOS runner label (macos-latest = arm64 pool; macos-15-intel = Intel pool, used when arm64 has no capacity)'
+        description: 'macOS runner label (macos-latest/macos-15/macos-26 = arm64 images; macos-15-intel = Intel). Pick another when one has no capacity.'
         required: false
         default: 'macos-latest'
         type: choice
-        options: [macos-latest, macos-15-intel, macos-15, macos-14]
+        options: [macos-latest, macos-15, macos-26, macos-15-intel]
       variants:
         description: 'Packages to build'
         required: false
