@@ -825,6 +825,9 @@ impl Menu {
                     MenuMessage::Show => {
                         log::trace!("Show menu");
 
+                        // Native buttons are hidden while the menu is open (2.2.21.7).
+                        super::native_button::set_menu_open(true);
+
                         let menu = Arc::clone(&menu);
 
                         do_on_ui_thread(move || {
@@ -841,6 +844,8 @@ impl Menu {
                     }
 
                     MenuMessage::Hide => {
+                        super::native_button::set_menu_open(false);
+
                         if menu.lock().unwrap().is_some() {
                             let menu = Arc::clone(&menu);
 

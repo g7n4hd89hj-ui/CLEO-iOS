@@ -405,13 +405,66 @@ fn disassemble(
 fn get_commands() -> &'static HashMap<u16, Command> {
     static COMMANDS_CELL: OnceCell<HashMap<u16, Command>> = OnceCell::new();
 
-    COMMANDS_CELL.get_or_init(|| match load_all_commands() {
-        Ok(l) => l,
-        Err(err) => {
-            log::error!("Error loading commands: {}", err);
-            HashMap::new()
-        }
+    COMMANDS_CELL.get_or_init(|| {
+        let mut commands = match load_all_commands() {
+            Ok(l) => l,
+            Err(err) => {
+                log::error!("Error loading commands: {}", err);
+                HashMap::new()
+            }
+        };
+
+        add_native_button_commands(&mut commands);
+        commands
     })
+}
+
+/// Definitions of the native button commands added in 2.2.21.7, so that scripts using them can be
+/// disassembled and checked like any other. They are not in `commands.bin`; an existing entry with
+/// the same number (there is none) would be left alone and reported.
+fn add_native_button_commands(commands: &mut HashMap<u16, Command>) {
+    let value = || Param {
+        param_type: ParamType::Integer,
+        location: Location::Immediate,
+        is_variadic: false,
+        is_output: false,
+    };
+
+    let output = || Param {
+        param_type: ParamType::Integer,
+        location: Location::Local,
+        is_variadic: false,
+        is_output: true,
+    };
+
+    let definitions = [
+        (0x0e00, "REQUEST_NATIVE_BUTTON", vec![value()]),
+        (0x0e01, "GET_NATIVE_BUTTON_EVENT", vec![value(), output()]),
+        (
+            0x0e02,
+            "SET_NATIVE_BUTTON_LEVEL",
+            vec![value(), value(), value()],
+        ),
+    ];
+
+    for (opcode, name, params) in definitions {
+        if commands.contains_key(&opcode) {
+            log::error!(
+                "command {opcode:#06x} already defined; native button definition not added"
+            );
+            continue;
+        }
+
+        commands.insert(
+            opcode,
+            Command {
+                opcode,
+                name: name.to_string(),
+                returns: false,
+                params,
+            },
+        );
+    }
 }
 
 /// Defines reasons why a script should be marked as potentially incompatible.

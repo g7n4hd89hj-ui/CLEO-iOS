@@ -336,6 +336,8 @@ impl CleoScript {
             // Intercept 'terminate' calls because the game's implementation will try to
             //  free our script data (which we don't want).
             0x004e => {
+                // Release any native button this script was showing (2.2.21.7).
+                crate::meta::native_button::script_ended(self as *const Self as usize);
                 self.reset();
                 self.game_script.active = false;
                 true
@@ -415,6 +417,63 @@ impl CleoScript {
 
                 unsafe {
                     *destination = out;
+                }
+
+                true
+            }
+
+            // Native on-screen buttons (2.2.21.7). These numbers are not used by the 2.2.21
+            //  interpreter or by the command database; CLEO handles them completely here, so they
+            //  never reach the game. Only slot 0 (Turbo) is accepted in this version.
+            //
+            // 0E00 request_native_button {slot}            - keep the slot visible this frame
+            // 0E01 get_native_button_event {slot} {var}    - var = 0 none, 1 tap, 2 hold, 3 close
+            // 0E02 set_native_button_level {slot} {level} {active}
+            0x0e00 => {
+                self.collect_value_args(1);
+                let slot = unsafe { *hook::slide::<*const i32>(crate::addr::SCRIPT_PARAMS) };
+
+                if let Some(slot) = crate::meta::native_button_logic::script_slot(slot) {
+                    crate::meta::native_button::request(slot, self as *const Self as usize);
+                } else {
+                    log::warn!("0E00: native button slot {slot} is not available");
+                }
+
+                true
+            }
+
+            0x0e01 => {
+                self.collect_value_args(1);
+                let slot = unsafe { *hook::slide::<*const i32>(crate::addr::SCRIPT_PARAMS) };
+                let destination: *mut i32 = self.read_variable_arg();
+
+                let event = match crate::meta::native_button_logic::script_slot(slot) {
+                    Some(slot) => crate::meta::native_button::take_event(slot),
+                    None => {
+                        log::warn!("0E01: native button slot {slot} is not available");
+                        0
+                    }
+                };
+
+                unsafe {
+                    *destination = event;
+                }
+
+                true
+            }
+
+            0x0e02 => {
+                self.collect_value_args(3);
+
+                let (slot, level, active) = unsafe {
+                    let args: *const i32 = hook::slide(crate::addr::SCRIPT_PARAMS);
+                    (args.read(), args.add(1).read(), args.add(2).read())
+                };
+
+                if let Some(slot) = crate::meta::native_button_logic::script_slot(slot) {
+                    crate::meta::native_button::set_level(slot, level, active != 0);
+                } else {
+                    log::warn!("0E02: native button slot {slot} is not available");
                 }
 
                 true
@@ -625,6 +684,9 @@ fn get_csa_state(script: &CleoScript) -> CsaState {
 /// because step 2 re-enters `script_update`, which locks it again (deadlock otherwise).
 fn script_reset() {
     load_csa_states();
+
+    // A game is being (re)loaded: no script owns a native button any more (2.2.21.7).
+    crate::meta::native_button::reset_all();
 
     {
         let mut scripts = SCRIPTS.lock().unwrap();

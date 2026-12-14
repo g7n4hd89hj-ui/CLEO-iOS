@@ -5,6 +5,8 @@ mod github;
 pub mod gui;
 pub mod language;
 pub mod menu;
+pub mod native_button;
+pub mod native_button_logic;
 pub mod resources;
 pub mod settings;
 pub mod touch;

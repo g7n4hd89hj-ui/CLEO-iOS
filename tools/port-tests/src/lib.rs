@@ -6,6 +6,9 @@ pub mod addr;
 #[path = "../../../src/sections.rs"]
 pub mod sections;
 
+#[path = "../../../src/meta/native_button_logic.rs"]
+pub mod native_button_logic;
+
 pub mod game {
     #[path = "../../../../src/game/cxx_string.rs"]
     pub mod cxx_string;

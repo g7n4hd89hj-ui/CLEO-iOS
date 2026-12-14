@@ -241,3 +241,46 @@ changes:
 - the `SCRIPTS` lock is still not held while the original runs.
 
 Not yet verified: on-device behaviour of the rebuilt dylib.
+
+## 2.6.2~gta2.2.21.7: native on-screen buttons (Turbo, slot 0)
+
+Includes 2.2.21.6. Adds a native iOS button that scripts can show and read, for the Turbo Control
+project. Only slot 0 is accepted; slots 1-7 are reserved for later (for example Itachi technique
+buttons) and are refused by the commands.
+
+How GTA receives touches (2.2.21 executable): `touchesBegan/Moved/Ended/Cancelled` on GTA's view
+call the touch handler 0x100038ba4 with event 2/3/0/0 (callers 0x10003308c, 0x10003325c,
+0x100033428, 0x1000335f4) using `locationInView:`. The executable does not use `allTouches`,
+`sendEvent:` or gesture recognisers. The handler has no touch identifiers: it pairs events with
+its own active touches (0x1004bbc80) by nearest position within 1000 px.
+
+Design:
+- `src/meta/native_button.rs`: `CLEONativeButtonView`, a UIView subclass declared at runtime, with
+  its own touch methods that do not call `super`. The main button and a separate close (✕) view
+  are added to the key window above GTA's view. UIKit gives every phase of a touch that begins on
+  one of them to that view, so such a finger never reaches GTA's view, the touch handler, or CLEO's
+  touch hook and zones. Views are one-finger and not exclusive-touch, so other fingers keep going
+  to GTA. Solid colours, alpha 1.0.
+- `src/meta/native_button_logic.rs` (no dependencies, unit-tested in tools/port-tests): tap
+  (release within 0.35 s, moved at most 12 points), hold (fires once at 2.0 s while still down,
+  never also a tap), drag (beyond 12 points; never a tap or hold; moves the button, clamped on
+  screen), event queue (16), request timeout (0.25 s), position file parsing.
+- Threads: script commands change state under a mutex and queue UI work with `exec_async` on the
+  main queue (never `exec_sync`). A watchdog on the main queue (50 ms, only while a slot is
+  requested or shown) shows/hides views and fires holds.
+- Visibility: shown only while a script requests it every frame; hidden 0.25 s after requests
+  stop, at once when the CLEO menu opens (`MenuMessage::Show`) or the game is user-paused
+  (`TIMER_USER_PAUSE`), and released at once when the owning script ends (004E) or scripts are
+  reset on load.
+- Position: dragged position saved to a new file `Documents/cleo_native_buttons.txt` (temporary
+  file + rename). No other file is written.
+
+Commands (handled entirely by CLEO; numbers absent from the interpreter, `commands.bin` and the
+command database; definitions added to the checker in code):
+- `0E00 {slot}`: request the button for this frame.
+- `0E01 {slot} {var}`: var = 0 none, 1 tap, 2 hold (2 s), 3 close (✕). One event per call.
+- `0E02 {slot} {level} {active}`: label "TURBO <level>X" (level clamped 1-10), orange when active,
+  grey "TURBO <level>X IDLE" when not.
+
+Not yet verified: compilation for iOS (CI), and everything on the device: touch isolation,
+simultaneous touches, appearance, hide/show timing.
