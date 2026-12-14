@@ -7,13 +7,28 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label (macos-latest = arm64 pool; macos-15-intel = Intel pool, used when arm64 has no capacity)'
+        required: false
+        default: 'macos-latest'
+        type: choice
+        options: [macos-latest, macos-15-intel, macos-15, macos-14]
+      variants:
+        description: 'Packages to build'
+        required: false
+        default: 'both'
+        type: choice
+        options: [both, rootless, rootful]
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Pushes/tags keep using macos-latest. A manual run can pick another hosted macOS pool; every
+    # pool cross-compiles the same aarch64-apple-ios target with the iPhoneOS SDK.
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     strategy:
       matrix:
-        variant: [rootful, rootless]
+        variant: ${{ fromJSON((inputs.variants == 'rootless' && '["rootless"]') || (inputs.variants == 'rootful' && '["rootful"]') || '["rootful","rootless"]') }}
 
     steps:
       - name: Checkout repository
@@ -31,9 +46,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-
 
       - name: Install build tools
         run: |
@@ -118,6 +133,44 @@ jobs:
           name: cleo-${{ matrix.variant }}-deb
           path: "cleo.${{ matrix.variant }}.deb"
           if-no-files-found: error
+
+      - name: Verify package (${{ matrix.variant }})
+        # Static checks of the built package; they do not test behaviour in the game.
+        run: |
+          set -e
+          VARIANT="${{ matrix.variant }}"
+          DEB="cleo.${VARIANT}.deb"
+          DYLIB=target/aarch64-apple-ios/release/libcleo.dylib
+          echo "== host"; uname -m; sw_vers -productVersion; xcrun --sdk iphoneos --show-sdk-version
+          echo "== sha256"; shasum -a 256 "$DEB" "$DYLIB"
+          echo "== control"
+          dpkg-deb -f "$DEB" Package Version Architecture
+          test "$(dpkg-deb -f "$DEB" Architecture)" = "iphoneos-arm64"
+          test "$(dpkg-deb -f "$DEB" Package)" = "com.unofficial.cleo-gtasa2221"
+          case "$(dpkg-deb -f "$DEB" Version)" in *gta2.2.21.8) ;; *) echo "wrong version"; exit 1;; esac
+          echo "== paths"
+          dpkg-deb -c "$DEB" | tee contents.txt
+          if [ "$VARIANT" = "rootless" ]; then
+            grep -q '\./var/jb/Library/MobileSubstrate/DynamicLibraries/CLEO.dylib$' contents.txt
+            grep -q '\./var/jb/Library/MobileSubstrate/DynamicLibraries/CLEO.plist$' contents.txt
+            ! grep -v '\./var/jb\|\./$\|\./var/$' contents.txt | grep -q .
+          fi
+          echo "== packaged dylib is the built dylib"
+          mkdir -p x && dpkg-deb -x "$DEB" x
+          PKG_DYLIB=$(find x -name CLEO.dylib)
+          cmp "$PKG_DYLIB" "$DYLIB"
+          echo "== architecture / signature / load commands"
+          file "$PKG_DYLIB" | tee file.txt
+          grep -q 'Mach-O 64-bit' file.txt && grep -q 'arm64' file.txt && grep -qi 'shared library' file.txt
+          otool -l "$PKG_DYLIB" | grep -A4 'LC_BUILD_VERSION\|LC_VERSION_MIN_IPHONEOS' | head -12
+          otool -l "$PKG_DYLIB" | grep -q LC_CODE_SIGNATURE
+          echo "== plist filter"; cat deb/cleo.plist
+          grep -q gtasa deb/cleo.plist
+          echo "== binary checks (.5 pointer fix, .6 order, .8 buttons)"
+          export LLVM_NM="$(xcrun --find nm)" LLVM_OBJDUMP="$(xcrun --find objdump)"
+          python3 tools/checks/check_cleo_dylib.py "$PKG_DYLIB"
+          python3 tools/checks/check_cleo_order.py "$PKG_DYLIB"
+          python3 tools/checks/check_cleo8.py "$PKG_DYLIB"
 
   release:
     name: Create GitHub Release
