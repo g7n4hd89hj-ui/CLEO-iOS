@@ -13,7 +13,12 @@ on:
         required: false
         default: 'macos-latest'
         type: choice
-        options: [macos-latest, macos-15, macos-26, macos-15-intel, ubuntu-probe]
+        options: [macos-latest, macos-15, macos-26, macos-15-intel]
+      linux_probe:
+        description: 'Also run a 10-second Linux job that only shows whether hosted runners are handed out (diagnostic; never replaces the build)'
+        required: false
+        default: false
+        type: boolean
       variants:
         description: 'Packages to build'
         required: false
@@ -22,16 +27,15 @@ on:
         options: [both, rootless, rootful]
 
 jobs:
-  # Diagnostic only (runner=ubuntu-probe): shows whether this repository gets any GitHub-hosted
-  # runner when macOS jobs are not picked up. Builds nothing.
+  # Diagnostic only (linux_probe=true): shows whether this repository gets any GitHub-hosted
+  # runner when macOS jobs are not picked up. Builds nothing and runs next to the build.
   runner-probe:
-    if: ${{ inputs.runner == 'ubuntu-probe' }}
+    if: ${{ inputs.linux_probe == true }}
     runs-on: ubuntu-latest
     steps:
       - run: echo "hosted Linux runner acquired at $(date -u)"; uname -a
 
   build:
-    if: ${{ inputs.runner != 'ubuntu-probe' }}
     # Pushes/tags keep using macos-latest. A manual run can pick another hosted macOS pool; every
     # pool cross-compiles the same aarch64-apple-ios target with the iPhoneOS SDK.
     runs-on: ${{ inputs.runner || 'macos-latest' }}
@@ -180,6 +184,18 @@ jobs:
           python3 tools/checks/check_cleo_dylib.py "$PKG_DYLIB"
           python3 tools/checks/check_cleo_order.py "$PKG_DYLIB"
           python3 tools/checks/check_cleo8.py "$PKG_DYLIB"
+
+  # A skipped or cancelled build must never look like success: this job fails the run unless every
+  # build job finished successfully.
+  build-result:
+    name: Build result (must be success)
+    if: ${{ always() }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "build result: ${{ needs.build.result }}"
+          test "${{ needs.build.result }}" = "success"
 
   release:
     name: Create GitHub Release
