@@ -1,0 +1,1 @@
+ItachiP2-Susanoo.csi: 13 char-handle uses checked over 602 reachable states: OK

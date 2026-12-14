@@ -1,0 +1,14 @@
+CAUGHT  no full proofs while active                FAIL Susanoo ON: message, full proofs (bullet, fire, explosion, collision, melee)
+CAUGHT  no drain                                   FAIL chakra drains ~10 per second while active (no regeneration)   [100 -> 100 in 1 s]
+CAUGHT  no auto-off at 0                           TypeError: unsupported format string passed to NoneType.__format__
+CAUGHT  Itachi OFF keeps Susanoo                   FAIL Itachi OFF while Susanoo is on: ALL proofs off, Susanoo off, no ring/bar
+CAUGHT  death keeps Susanoo                        FAIL wasted/busted while Susanoo is on: all proofs off when the player is back, Susanoo off
+CAUGHT  OFF keeps full proofs                      FAIL at the moment of OFF the proofs are set back at once (not 0.2 s later)   [(1, 1, 1, 1, 1)]
+CAUGHT  no chakra minimum                          FAIL right after chakra ran out (<20): ISULOW, Susanoo stays off   [['ISURDY', 'ISUITON', 'ISUON', '
+CAUGHT  one corona id for the ring (loop-like)     FAIL ring drawn in EVERY frame while active: 7 purple coronas per frame   [226 frames]
+CAUGHT  ring only once per loop (T1 flicker bug)   FAIL ring drawn in EVERY frame while active: 7 purple coronas per frame   [226 frames]
+CAUGHT  drift-prone drain timer                    FAIL at 0 chakra Susanoo switches off by itself (ISUEMP), ~10 s after ON   [13.2 s]
+CAUGHT  no resync after gap                        FAIL after a 5 s gap the drain resyncs: about 20 chakra in the next 2 s, no catch-up   [76 -> 46]
+CAUGHT  Susanoo usable with Itachi OFF             FAIL Susanoo gesture while Itachi is OFF: nothing happens
+
+12/12 mutations caught

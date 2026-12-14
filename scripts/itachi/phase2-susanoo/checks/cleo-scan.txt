@@ -1,0 +1,2 @@
+ItachiP2-Susanoo.csi: 335 reachable instructions, decoded to byte 2538 of 2538; unknown/errors: none; flagged by CLEO: none
+result: OK - CLEO enables it (no ScriptIssue)

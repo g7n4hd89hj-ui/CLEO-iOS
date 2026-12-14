@@ -1,0 +1,27 @@
+PASS start: ISURDY, then Itachi ON with ISUITON, Itachi proofs (fire, explosion, collision)
+PASS Susanoo gesture while Itachi is OFF: nothing happens
+PASS Susanoo ON: message, full proofs (bullet, fire, explosion, collision, melee)
+PASS ring drawn in EVERY frame while active: 7 purple coronas per frame   [226 frames]
+PASS each corona comes from its own 024F instruction (own corona id)
+PASS bar still drawn in every frame (2 rectangles), never stacked
+PASS at most 8 coronas per frame (ring + red glow)
+PASS chakra drains ~10 per second while active (no regeneration)   [92 -> 82 in 1 s]
+PASS at 0 chakra Susanoo switches off by itself (ISUEMP), ~10 s after ON   [10.1 s]
+PASS after auto-off: back to Itachi proofs, ring gone
+PASS regeneration resumes after the 1 s pause   [0 -> 8]
+PASS same gesture again: Susanoo OFF (ISUOFF), Itachi proofs back, ring gone
+PASS at the moment of OFF the proofs are set back at once (not 0.2 s later)   [(0, 1, 1, 1, 0)]
+PASS one hold = one switch (no on/off repeat while held)
+PASS right after chakra ran out (<20): ISULOW, Susanoo stays off   [['ISURDY', 'ISUITON', 'ISUON', 'ISUEMP', 'ISULOW'], chakra 11]
+PASS Itachi OFF while Susanoo is on: ALL proofs off, Susanoo off, no ring/bar
+PASS wasted/busted while Susanoo is on: all proofs off when the player is back, Susanoo off
+PASS in a car: Susanoo keeps working (proofs, ring); touches are not read
+PASS in a car the Susanoo gesture does nothing (VehicleControl zones stay free)
+PASS cutscene / no control: bar hidden, Susanoo protection kept
+PASS exit gesture ignored while Itachi is ON
+PASS Itachi OFF then exit: script ends with all proofs off
+PASS 16 ms frames: Susanoo on, ring in every frame
+PASS 50 ms frames: Susanoo on, ring in every frame
+PASS after a 5 s gap the drain resyncs: about 20 chakra in the next 2 s, no catch-up   [76 -> 56]
+
+result: OK

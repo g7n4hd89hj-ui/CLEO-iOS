@@ -1,0 +1,497 @@
+// =====================================================================
+//  ITACHI MODE - Phase 2 test: SUSANOO  (ItachiP2-Susanoo)
+//  CLEO iOS 2.6.2~gta2.2.21.7, GTA SA iOS 2.2.21. Built on ItachiT1-Fix
+//  (flicker-free drawing). Needs Itachi.fxt AND ItachiP2.fxt.
+//  Run it INSTEAD of ItachiT1-Fix / ItachiT1-Core, never together.
+//
+//  SUSANOO (only while Itachi Mode is ON):
+//    hold TOP-MIDDLE + TOP-RIGHT 0.6 s : Susanoo ON (needs >= 20 chakra)
+//                                        same hold again: Susanoo OFF
+//    while ON: proof against bullets, melee, fire, explosions, collisions
+//      and falls (02AB 1 1 1 1 1, refreshed every 0.2 s); chakra -2 every
+//      0.2 s (10/s, no regeneration); at 0 chakra it switches off by itself.
+//    visual: 6 purple coronas in a ring around CJ + one above him, drawn in
+//      every frame (same per-frame drawing as T1-Fix, one 024F per corona
+//      so each has its own corona id: 0x1000f9604 uses the script ip).
+//    OFF (by hold, at 0 chakra): back to Itachi proofs (fire, explosion,
+//      collision only); chakra regenerates after a 1 s pause.
+//    Itachi Mode OFF, wasted, busted: all proofs off, Susanoo off.
+//  This replaces T1's "chakra test technique" on the same gesture.
+//
+//  Controls (ON FOOT only, two fingers, hold still inside the zones;
+//  the screen is a 3x3 grid):
+//    TOP-LEFT + TOP-RIGHT    hold 1.5 s : Itachi Mode ON / OFF
+//    TOP-MIDDLE + TOP-RIGHT  hold 0.6 s : chakra test technique (costs 30)
+//    TOP-LEFT + TOP-MIDDLE   hold 3 s   : end this test script (only while OFF)
+//  In a car nothing here reacts (VehicleControl uses the same top zones
+//  only while driving). Zones MIDDLE-RIGHT and TOP-MIDDLE + CENTRE (speed
+//  scripts) are never used.
+//
+//  Itachi Mode ON:
+//    - red flash, camera shake, red glow around Itachi for ~1 s
+//    - proof against fire, explosions and falls (NOT bullets or melee)
+//    - chakra bar (blue) at the top centre; 0..100, +1 every 0.2 s
+//      (full in 20 s); regeneration pauses 1 s after spending
+//  Itachi Mode OFF: dark flash; all proofs set back to off.
+//  Wasted/busted while ON: mode switches off by itself.
+//
+//  Chakra API for all later jutsu (same code goes into the final script):
+//    24@ = cost ; gosub @IT_USE_CHAKRA ; 25@ == 1 -> paid, 25@ == 0 -> too low
+//
+//  Locals
+//   0@ player char       1@ mode 0 off / 1 on / 2 off pending (player died)
+//   2@ chakra 0..100     3@ game time ms      4@ next regen time
+//   5@ toggle deadline   6@ toggle latch      7@ spend deadline
+//   8@ spend latch       9@ glow end time     10@ 11@ bar x y (float)
+//  13@ fill width        14@ fill centre x    16@ flash state 17@ flash time
+//  18@ exit deadline     19@ exit latch       20@ text commands in use
+//  21@ 22@ 23@ coords    24@ chakra cost      25@ chakra result
+//  26@ flash colour 1 red / 2 dark
+//  27@ 28@ 29@ zone 1 / 4 / 7 pressed (read once per loop)
+//  12@ Susanoo 0 off / 1 on        15@ corona height
+//  31@ next Susanoo drain time (fixed 200 ms schedule)
+//  13@ 14@ corona x y (temps, after the bar is drawn)
+//  30@ game time of the last frame the bar/glow was drawn
+// =====================================================================
+0006: 1@ = 0
+0006: 2@ = 100
+0006: 4@ = 0
+0006: 5@ = 0
+0006: 6@ = 0
+0006: 7@ = 0
+0006: 8@ = 0
+0006: 9@ = 0
+0006: 16@ = 0
+0006: 18@ = 0
+0006: 19@ = 0
+0006: 20@ = 0
+0006: 30@ = -1
+0006: 12@ = 0
+03E5: show_text_box 'ISURDY'
+
+:IT_LOOP
+0001: wait 0
+01BD: 3@ = current_time
+0050: gosub @IT_FLASH
+00D6: if 0
+0256:   player 0 defined
+004D: jump_if_false @IT_NOPLAYER
+01F5: get_player_char 0 store_to 0@
+00D6: if 0
+0039:   1@ == 2
+004D: jump_if_false @IT_ALIVE
+0050: gosub @IT_FORCE_OFF
+:IT_ALIVE
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IT_INPUT_STEP
+0050: gosub @IT_ACTIVE
+:IT_INPUT_STEP
+0050: gosub @IT_INPUT
+0002: jump @IT_LOOP
+
+// player wasted, busted or not in control of a player: pause; if Itachi
+// Mode was on, switch it off as soon as the player is back
+:IT_NOPLAYER
+0006: 5@ = 0
+0006: 7@ = 0
+0006: 18@ = 0
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IT_LOOP
+0006: 1@ = 2
+0050: gosub @IT_TEXT_OFF
+0002: jump @IT_LOOP
+
+// ---------- silent switch-off (after death/arrest) ----------
+:IT_FORCE_OFF
+02AB: set_char 0@ proofs 0 0 0 0 0
+0006: 12@ = 0
+0006: 1@ = 0
+0050: gosub @IT_TEXT_OFF
+0051: return
+
+// ---------- every frame while Itachi Mode is on ----------
+:IT_ACTIVE
+00D6: if 0
+0039:   12@ == 1
+004D: jump_if_false @IT_A_T1
+// Susanoo tick on a fixed 200 ms schedule (31@ += 200, not now + 200),
+// so the drain is 10/s however many frames one loop takes; resync after
+// a long gap (pause, menu) instead of draining it all at once
+00D6: if 0
+002D:   3@ >= 31@
+004D: jump_if_false @IT_A_HUD
+000A: 31@ += 200
+0085: 22@ = 3@
+0062: 22@ -= 31@
+00D6: if 0
+0019:   22@ > 1000
+004D: jump_if_false @IT_SU_TICK
+0085: 31@ = 3@
+000A: 31@ += 200
+:IT_SU_TICK
+// Susanoo: full proofs, chakra -2 (10 per second), off at 0
+02AB: set_char 0@ proofs 1 1 1 1 1
+000A: 2@ += -2
+00D6: if 0
+0019:   2@ > 0
+004D: jump_if_false @IT_SU_EMPTY
+0002: jump @IT_A_HUD
+:IT_SU_EMPTY
+0006: 2@ = 0
+0050: gosub @IT_SU_OFF
+03E5: show_text_box 'ISUEMP'
+0002: jump @IT_A_HUD
+// T1 regeneration and Itachi proofs, every 200 ms (unchanged from T1)
+:IT_A_T1
+00D6: if 0
+002D:   3@ >= 4@
+004D: jump_if_false @IT_A_HUD
+0085: 4@ = 3@
+000A: 4@ += 200
+02AB: set_char 0@ proofs 0 1 1 1 0
+00D6: if 0
+0019:   2@ > 99
+004D: jump_if_false @IT_A_REGEN
+0002: jump @IT_A_HUD
+:IT_A_REGEN
+000A: 2@ += 1
+:IT_A_HUD
+0050: gosub @IT_DRAW
+0051: return
+
+// ---------- draw bar + glow for THIS frame (call once in every frame) ----
+// The game clears script rectangles every frame, so this must run in each
+// frame-segment of the loop, not once per loop.
+:IT_DRAW
+01BD: 3@ = current_time
+// at most once per frame (game time changes every frame), so the bar is
+// never stacked even if a CLEO version runs the whole loop in one frame
+00D6: if 0
+003B:   30@ == 3@
+004D: jump_if_false @IT_D_NEW
+0051: return
+:IT_D_NEW
+0085: 30@ = 3@
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IT_D_DONE
+00D6: if 0
+0256:   player 0 defined
+004D: jump_if_false @IT_D_DONE
+// chakra bar, only while the player has control (not in cutscenes)
+00D6: if 0
+09E7:   player 0 control_on
+004D: jump_if_false @IT_D_GLOW
+03F0: use_text_commands 1
+0006: 20@ = 1
+0007: 10@ = 320.0
+0007: 11@ = 30.0
+038E: draw_rect 10@ 11@ 168.0 14.0 rgba 0 0 0 170
+0093: 13@ = 2@
+0013: 13@ *= 1.6
+0087: 14@ = 13@
+0017: 14@ /= 2.0
+000B: 14@ += 240.0
+038E: draw_rect 14@ 11@ 13@ 8.0 rgba 40 120 255 230
+// red glow while 9@ is in the future
+:IT_D_GLOW
+00D6: if 21
+001D:   9@ > 3@
+0039:   12@ == 1
+004D: jump_if_false @IT_D_DONE
+00A0: get_char_coordinates 0@ store_to 21@ 22@ 23@
+00D6: if 0
+001D:   9@ > 3@
+004D: jump_if_false @IT_D_SU
+0087: 15@ = 23@
+000B: 15@ += 0.3
+024F: draw_corona 21@ 22@ 15@ radius 1.5 type 0 flare 0 rgb 255 0 0
+// Susanoo ring: 6 coronas, radius 1.2 m, one per instruction (own id)
+:IT_D_SU
+00D6: if 0
+0039:   12@ == 1
+004D: jump_if_false @IT_D_DONE
+0087: 15@ = 23@
+000B: 15@ += 0.2
+0087: 13@ = 21@
+000B: 13@ += 1.2
+024F: draw_corona 13@ 22@ 15@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 13@ = 21@
+000B: 13@ += 0.6
+0087: 14@ = 22@
+000B: 14@ += 1.039
+024F: draw_corona 13@ 14@ 15@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 13@ = 21@
+000B: 13@ += -0.6
+024F: draw_corona 13@ 14@ 15@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 13@ = 21@
+000B: 13@ += -1.2
+024F: draw_corona 13@ 22@ 15@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 13@ = 21@
+000B: 13@ += -0.6
+0087: 14@ = 22@
+000B: 14@ += -1.039
+024F: draw_corona 13@ 14@ 15@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 13@ = 21@
+000B: 13@ += 0.6
+024F: draw_corona 13@ 14@ 15@ radius 0.9 type 0 flare 0 rgb 150 60 255
+// one large, dimmer corona above the head
+0087: 15@ = 23@
+000B: 15@ += 1.4
+024F: draw_corona 21@ 22@ 15@ radius 1.8 type 0 flare 0 rgb 110 40 200
+:IT_D_DONE
+0051: return
+
+// ---------- touch controls (on foot, player in control) ----------
+:IT_INPUT
+00D6: if 1
+09E7:   player 0 control_on
+80DF:   not char 0@ in_any_car
+004D: jump_if_false @IT_IN_RESET
+// read zones 1, 4, 7 once. CLEO ends the frame after each 00E1, so the
+// bar is drawn again right after each one (= in the new frame).
+0006: 27@ = 0
+0006: 28@ = 0
+0006: 29@ = 0
+00D6: if 0
+00E1:   touch 0 zone 1 pressed
+004D: jump_if_false @IT_Z1_NO
+0006: 27@ = 1
+:IT_Z1_NO
+0050: gosub @IT_DRAW
+00D6: if 0
+00E1:   touch 0 zone 4 pressed
+004D: jump_if_false @IT_Z4_NO
+0006: 28@ = 1
+:IT_Z4_NO
+0050: gosub @IT_DRAW
+00D6: if 0
+00E1:   touch 0 zone 7 pressed
+004D: jump_if_false @IT_Z7_NO
+0006: 29@ = 1
+:IT_Z7_NO
+0050: gosub @IT_DRAW
+// --- TOP-LEFT + TOP-RIGHT, 1.5 s: on/off
+00D6: if 1
+0039:   27@ == 1
+0039:   29@ == 1
+004D: jump_if_false @IT_TOG_UP
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IT_TOG_HELD
+0002: jump @IT_SPEND
+:IT_TOG_HELD
+00D6: if 0
+0039:   5@ == 0
+004D: jump_if_false @IT_TOG_CHECK
+0085: 5@ = 3@
+000A: 5@ += 1500
+:IT_TOG_CHECK
+00D6: if 0
+002D:   3@ >= 5@
+004D: jump_if_false @IT_SPEND
+0006: 6@ = 1
+0006: 5@ = 0
+0050: gosub @IT_TOGGLE
+0002: jump @IT_SPEND
+:IT_TOG_UP
+0006: 5@ = 0
+0006: 6@ = 0
+// --- TOP-MIDDLE + TOP-RIGHT, 0.6 s: chakra test (only while on)
+:IT_SPEND
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IT_SP_UP
+00D6: if 1
+0039:   28@ == 1
+0039:   29@ == 1
+004D: jump_if_false @IT_SP_UP
+00D6: if 0
+0039:   8@ == 1
+004D: jump_if_false @IT_SP_HELD
+0002: jump @IT_EXIT
+:IT_SP_HELD
+00D6: if 0
+0039:   7@ == 0
+004D: jump_if_false @IT_SP_CHECK
+0085: 7@ = 3@
+000A: 7@ += 600
+:IT_SP_CHECK
+00D6: if 0
+002D:   3@ >= 7@
+004D: jump_if_false @IT_EXIT
+0006: 8@ = 1
+0006: 7@ = 0
+0050: gosub @IT_SPEND_TEST
+0002: jump @IT_EXIT
+:IT_SP_UP
+0006: 7@ = 0
+0006: 8@ = 0
+// --- TOP-LEFT + TOP-MIDDLE, 3 s: end the script (only while off)
+:IT_EXIT
+00D6: if 0
+0039:   1@ == 0
+004D: jump_if_false @IT_EX_UP
+00D6: if 1
+0039:   27@ == 1
+0039:   28@ == 1
+004D: jump_if_false @IT_EX_UP
+00D6: if 0
+0039:   19@ == 1
+004D: jump_if_false @IT_EX_HELD
+0051: return
+:IT_EX_HELD
+00D6: if 0
+0039:   18@ == 0
+004D: jump_if_false @IT_EX_CHECK
+0085: 18@ = 3@
+000A: 18@ += 3000
+:IT_EX_CHECK
+00D6: if 0
+002D:   3@ >= 18@
+004D: jump_if_false @IT_IN_DONE
+0006: 19@ = 1
+0002: jump @IT_END
+:IT_EX_UP
+0006: 18@ = 0
+0006: 19@ = 0
+:IT_IN_DONE
+0051: return
+:IT_IN_RESET
+0006: 5@ = 0
+0006: 7@ = 0
+0006: 18@ = 0
+0051: return
+
+// ---------- on/off ----------
+:IT_TOGGLE
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IT_TURN_ON
+02AB: set_char 0@ proofs 0 0 0 0 0
+0006: 12@ = 0
+0006: 1@ = 0
+0050: gosub @IT_TEXT_OFF
+0006: 26@ = 2
+0050: gosub @IT_START_FLASH
+03E5: show_text_box 'ITCOFF'
+0051: return
+:IT_TURN_ON
+0006: 1@ = 1
+0006: 12@ = 0
+02AB: set_char 0@ proofs 0 1 1 1 0
+0085: 4@ = 3@
+0085: 9@ = 3@
+000A: 9@ += 1200
+0003: shake_cam 300
+0006: 26@ = 1
+0050: gosub @IT_START_FLASH
+03E5: show_text_box 'ISUITON'
+0051: return
+
+// ---------- Susanoo on/off (TOP-MIDDLE + TOP-RIGHT 0.6 s, Itachi ON) ----
+:IT_SPEND_TEST
+00D6: if 0
+0039:   12@ == 1
+004D: jump_if_false @IT_SU_ON
+0050: gosub @IT_SU_OFF
+0003: shake_cam 100
+03E5: show_text_box 'ISUOFF'
+0051: return
+:IT_SU_ON
+00D6: if 0
+0029:   2@ >= 20
+004D: jump_if_false @IT_SU_LOW
+0006: 12@ = 1
+02AB: set_char 0@ proofs 1 1 1 1 1
+0085: 31@ = 3@
+000A: 31@ += 200
+0003: shake_cam 250
+0006: 26@ = 3
+0050: gosub @IT_START_FLASH
+03E5: show_text_box 'ISUON'
+0051: return
+:IT_SU_LOW
+03E5: show_text_box 'ISULOW'
+0051: return
+
+// Susanoo off, Itachi Mode stays on: Itachi proofs, regen after 1 s
+:IT_SU_OFF
+0006: 12@ = 0
+02AB: set_char 0@ proofs 0 1 1 1 0
+0085: 4@ = 3@
+000A: 4@ += 1000
+0051: return
+
+// ---------- chakra API: 24@ cost -> 25@ 1 paid / 0 not enough ----------
+:IT_USE_CHAKRA
+0006: 25@ = 0
+00D6: if 0
+002D:   2@ >= 24@
+004D: jump_if_false @IT_UC_DONE
+0062: 2@ -= 24@
+0006: 25@ = 1
+0085: 4@ = 3@
+000A: 4@ += 1000
+:IT_UC_DONE
+0051: return
+
+// ---------- screen flash: quick fade to a colour and back ----------
+// starts only if the game is not already fading (missions, death)
+:IT_START_FLASH
+00D6: if 0
+016B:   fading
+004D: jump_if_false @IT_SF_GO
+0051: return
+:IT_SF_GO
+00D6: if 0
+0039:   26@ == 3
+004D: jump_if_false @IT_SF_RED
+0169: set_fading_colour 110 30 190
+0002: jump @IT_SF_FADE
+:IT_SF_RED
+00D6: if 0
+0039:   26@ == 1
+004D: jump_if_false @IT_SF_DARK
+0169: set_fading_colour 180 0 0
+0002: jump @IT_SF_FADE
+:IT_SF_DARK
+0169: set_fading_colour 0 0 0
+:IT_SF_FADE
+016A: do_fade 120 direction 0
+0006: 16@ = 1
+0085: 17@ = 3@
+000A: 17@ += 150
+0051: return
+// runs every frame, even without a player, so the screen always clears
+:IT_FLASH
+00D6: if 0
+0039:   16@ == 1
+004D: jump_if_false @IT_FL_DONE
+00D6: if 0
+002D:   3@ >= 17@
+004D: jump_if_false @IT_FL_DONE
+016A: do_fade 400 direction 1
+0006: 16@ = 0
+:IT_FL_DONE
+0051: return
+
+// ---------- stop drawing (game clears the rectangles next frame) ----------
+:IT_TEXT_OFF
+00D6: if 0
+0039:   20@ == 1
+004D: jump_if_false @IT_TO_DONE
+03F0: use_text_commands 0
+0006: 20@ = 0
+:IT_TO_DONE
+0051: return
+
+// ---------- end of the test script (mode is off here) ----------
+:IT_END
+0050: gosub @IT_TEXT_OFF
+03E5: show_text_box 'ITCEND'
+004E: end_thread
+// never reached: keeps CLEO's load-time disassembler inside the file
+0002: jump @IT_LOOP

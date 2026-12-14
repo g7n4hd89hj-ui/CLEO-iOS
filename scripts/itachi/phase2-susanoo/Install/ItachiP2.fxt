@@ -1,0 +1,7 @@
+// Itachi Phase 2 test text (ItachiP2-Susanoo, CLEO iOS 2.2.21.7). Keys start with ISU. Itachi.fxt is also needed.
+ISURDY Itachi + Susanoo test loaded. On foot, hold TOP-LEFT and TOP-RIGHT for 1.5 seconds for Itachi Mode.
+ISUITON Itachi Mode ON. Susanoo: hold TOP-MIDDLE and TOP-RIGHT (needs 20 chakra). Same hold again turns it off.
+ISUON Susanoo ON: protected from bullets, melee, fire, explosions and falls. Uses 10 chakra per second.
+ISUOFF Susanoo OFF.
+ISUEMP Out of chakra: Susanoo OFF.
+ISULOW Not enough chakra for Susanoo (needs 20).
