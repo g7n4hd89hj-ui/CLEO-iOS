@@ -1,0 +1,789 @@
+// =====================================================================
+//  ITACHI SYSTEM v1  -  GTA SA iOS 2.2.21, CLEO iOS 2.6.2~gta2.2.21.8
+//  One script: Itachi Mode + Sharingan + Susanoo + Amaterasu + Tsukuyomi.
+//  Needs CLEO .8 (labelled native buttons). On CLEO .7 it shows a message
+//  and ends without doing anything. Needs ItachiSystem.fxt.
+//  Do not run it together with ItachiT1-Core / ItachiT1-Fix / ItachiP2.
+//
+//  BUTTONS (native, CLEO .8 slots 1-5; movable, positions saved, never
+//  overlapping; shown on foot while you have control):
+//    ITACHI     tap: Itachi Mode on/off      hold 2 s: switch everything
+//                                              off and end the system
+//    SHARINGAN  tap: on/off  (only while Itachi Mode is on: slots 2-5)
+//    SUSANOO    tap: on/off
+//    AMATERASU  tap: burn the nearest ped in front of you
+//    TSUKUYOMI  tap: freeze the nearest ped in front of you
+//  A button is coloured while its ability is active, grey otherwise.
+//
+//  MANAGERS (each game state is written in exactly one place):
+//   chakra   2@ 0..100. One 200 ms tick on a fixed schedule (4@ += 200).
+//            Regen +1/tick (5/s) only when no sustained ability is on and
+//            not within 1 s after spending. Sharingan -1/tick, Susanoo
+//            -2/tick (both: -3). At 0: every sustained ability goes off.
+//   proofs   none / Itachi (fire, explosion, collision) / full (+ bullet,
+//            melee: Susanoo). Written on every change and every tick.
+//   time     12@ = scale we last wrote. Wanted: 1.0, Sharingan 0.5,
+//            Tsukuyomi window 0.3 (lowest wins). 015D only on change, and
+//            1.0 on every shutdown path. Cutscene/no control: none wanted.
+//   render   IT_DRAW once per frame (dedupe on game time): chakra bar,
+//            red glow, Susanoo ring (7 coronas, one 024F each = own id),
+//            Sharingan red border + eye glow, Tsukuyomi red screen tint.
+//   buttons  0E00 each frame for visible slots, one 0E01 per button,
+//            0E02 only when a button's active state changes (29@ mask).
+//   Amaterasu / Tsukuyomi target: 073F around a point 6 m in front of
+//            CJ (04C4): closest living ped on foot, created by the game
+//            (not mission peds), civilian/gang/criminal (never cops).
+//            Used in the same frame it was found (no wait in between).
+//            073F makes the ped a script ped (ped+0x548 = 2, 0x10023ccc4);
+//            CLEO scripts have no mission cleanup, so each target is
+//            released with 01C2 when its effect ends and on every shutdown
+//            path (0x10010418c sets it back to a game ped).
+//
+//  Locals
+//   0@ player   1@ mode 0 off / 1 on / 2 off pending (player gone)
+//   2@ chakra   3@ now   4@ next tick   5@ regen resumes at
+//   6@ Sharingan 7@ Susanoo  8@ Amaterasu fire (-1)  9@ fire ends at
+//  10@ smoke FX (-1)  11@ Tsukuyomi slow-motion ends at
+//  12@ time scale written (float)  13@ Tsukuyomi target (-1)
+//  14@ red glow until  15@ fade state 16@ fade back at 17@ fade colour
+//  18@ Amaterasu target (-1)  19@ last draw time  20@ text cmds on
+//  21-23@ coords  24@ event/temp  25@ target ped/temp
+//  26-28@ float temps  29@ button mask sent  30@ mask/temp/wanted scale
+//  31@ Tsukuyomi effect ends at (button lit)
+// =====================================================================
+
+// ---- needs CLEO .8: 0E01 slot -1 = button API version (.7 answers 0)
+0E01: get_native_button_event -1 24@
+00D6: if 0
+0039:   24@ == 2
+004D: jump_if_false @IS_NEED8
+0002: jump @IS_INIT
+:IS_NEED8
+03E5: show_text_box 'ITXNEED'
+004E: end_thread
+
+:IS_INIT
+0006: 1@ = 0
+0006: 2@ = 100
+0006: 4@ = 0
+0006: 5@ = 0
+0006: 6@ = 0
+0006: 7@ = 0
+0006: 8@ = -1
+0006: 9@ = 0
+0006: 10@ = -1
+0006: 11@ = 0
+0006: 13@ = -1
+0006: 18@ = -1
+0006: 14@ = 0
+0006: 15@ = 0
+0006: 19@ = -1
+0006: 20@ = 0
+0006: 29@ = -1
+0006: 31@ = 0
+// a slow motion left over from an earlier session is cleared
+0007: 12@ = 1.0
+015D: set_time_scale 1.0
+0E03: set_native_button_label 1 'ITXB1' 200 20 20
+0E03: set_native_button_label 2 'ITXB2' 170 0 30
+0E03: set_native_button_label 3 'ITXB3' 130 50 220
+0E03: set_native_button_label 4 'ITXB4' 70 0 0
+0E03: set_native_button_label 5 'ITXB5' 150 0 90
+03E5: show_text_box 'ITXRDY'
+
+:IS_LOOP
+0001: wait 0
+01BD: 3@ = current_time
+0050: gosub @IS_FADE
+00D6: if 0
+0256:   player 0 defined
+004D: jump_if_false @IS_NOPLAYER
+01F5: get_player_char 0 store_to 0@
+00D6: if 0
+0039:   1@ == 2
+004D: jump_if_false @IS_ALIVE
+// player is back after wasted/busted: everything off
+0050: gosub @IS_ALL_OFF
+:IS_ALIVE
+// cutscene / no control: no slow motion
+00D6: if 0
+09E7:   player 0 control_on
+004D: jump_if_false @IS_NO_CONTROL
+0002: jump @IS_CONTROL_OK
+:IS_NO_CONTROL
+0050: gosub @IS_SLOWMO_OFF
+:IS_CONTROL_OK
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_A_SKIP
+0050: gosub @IS_TICK
+0050: gosub @IS_TIMED
+:IS_A_SKIP
+0050: gosub @IS_TIMESCALE
+0050: gosub @IS_DRAW
+0050: gosub @IS_BUTTONS
+0002: jump @IS_LOOP
+
+// wasted, busted, or no player: abilities off at once (time scale back to
+// normal now); proofs are reset when the player is back (1@ = 2)
+:IS_NOPLAYER
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_NP_TS
+0006: 1@ = 2
+:IS_NP_TS
+0050: gosub @IS_ABILITIES_OFF
+0050: gosub @IS_TIMESCALE
+0050: gosub @IS_TEXT_OFF
+0002: jump @IS_LOOP
+
+// =====================================================================
+//  CHAKRA + PROOFS: one tick every 200 ms on a fixed schedule
+// =====================================================================
+:IS_TICK
+00D6: if 0
+002D:   3@ >= 4@
+004D: jump_if_false @IS_T_DONE
+000A: 4@ += 200
+// resync after a long gap (pause, menu): no burst
+0085: 24@ = 3@
+0062: 24@ -= 4@
+00D6: if 0
+0019:   24@ > 1000
+004D: jump_if_false @IS_T_GO
+0085: 4@ = 3@
+000A: 4@ += 200
+:IS_T_GO
+0050: gosub @IS_PROOFS
+// sustained abilities drain, otherwise regenerate
+0006: 24@ = 0
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IS_T_SU
+000A: 24@ += 1
+:IS_T_SU
+00D6: if 0
+0039:   7@ == 1
+004D: jump_if_false @IS_T_SUM
+000A: 24@ += 2
+:IS_T_SUM
+00D6: if 0
+0019:   24@ > 0
+004D: jump_if_false @IS_T_REGEN
+0062: 2@ -= 24@
+0085: 5@ = 3@
+000A: 5@ += 1000
+00D6: if 0
+0019:   2@ > 0
+004D: jump_if_false @IS_T_EMPTY
+0051: return
+:IS_T_EMPTY
+0006: 2@ = 0
+0050: gosub @IS_SUSTAINED_OFF
+03E5: show_text_box 'ITXEMP'
+0051: return
+:IS_T_REGEN
+00D6: if 0
+002D:   3@ >= 5@
+004D: jump_if_false @IS_T_DONE
+00D6: if 0
+0019:   2@ > 99
+004D: jump_if_false @IS_T_ADD
+0051: return
+:IS_T_ADD
+000A: 2@ += 1
+:IS_T_DONE
+0051: return
+
+// proofs wanted now: 0 off, 1 Itachi, 2 Susanoo (written on every tick and
+// on every change)
+:IS_PROOFS
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_P_NONE
+00D6: if 0
+0039:   7@ == 1
+004D: jump_if_false @IS_P_ITACHI
+02AB: set_char 0@ proofs 1 1 1 1 1
+0051: return
+:IS_P_ITACHI
+02AB: set_char 0@ proofs 0 1 1 1 0
+0051: return
+:IS_P_NONE
+02AB: set_char 0@ proofs 0 0 0 0 0
+0051: return
+
+// =====================================================================
+//  TIME SCALE: the only place that writes 015D (besides start-up)
+// =====================================================================
+:IS_TIMESCALE
+0007: 30@ = 1.0
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IS_TS_TSU
+0007: 30@ = 0.5
+:IS_TS_TSU
+00D6: if 0
+001D:   11@ > 3@
+004D: jump_if_false @IS_TS_SET
+0007: 30@ = 0.3
+:IS_TS_SET
+00D6: if 0
+0045:   30@ == 12@
+004D: jump_if_false @IS_TS_WRITE
+0051: return
+:IS_TS_WRITE
+0087: 12@ = 30@
+015D: set_time_scale 12@
+0051: return
+
+// no slow motion (cutscene, no control): Sharingan off, Tsukuyomi window
+// ended; IS_TIMESCALE then writes 1.0
+:IS_SLOWMO_OFF
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IS_SO_TSU
+0006: 6@ = 0
+:IS_SO_TSU
+0006: 11@ = 0
+0051: return
+
+// =====================================================================
+//  SHUTDOWN PATHS
+// =====================================================================
+// sustained abilities off (chakra empty, Itachi off, death)
+:IS_SUSTAINED_OFF
+0006: 6@ = 0
+0006: 7@ = 0
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_SO_DONE
+0050: gosub @IS_PROOFS
+:IS_SO_DONE
+0051: return
+
+// every ability off and its effects removed
+:IS_ABILITIES_OFF
+0006: 6@ = 0
+0006: 7@ = 0
+0006: 11@ = 0
+0006: 31@ = 0
+0050: gosub @IS_AMA_CLEAN
+0050: gosub @IS_TSU_RELEASE
+0051: return
+
+// release the Tsukuyomi target (its hands-up task runs out by itself)
+:IS_TSU_RELEASE
+00D6: if 0
+0039:   13@ == -1
+004D: jump_if_false @IS_TR_GO
+0051: return
+:IS_TR_GO
+01C2: mark_char_as_no_longer_needed 13@
+0006: 13@ = -1
+0051: return
+
+// Itachi Mode off (also after wasted/busted): abilities off, proofs off,
+// bar off
+:IS_ALL_OFF
+0050: gosub @IS_ABILITIES_OFF
+0006: 1@ = 0
+0050: gosub @IS_PROOFS
+0050: gosub @IS_TEXT_OFF
+0051: return
+
+// remove Amaterasu's fire and smoke (safe when there is none: the game
+// skips invalid handles, 0x1000fa704 / 0x1001102f8)
+:IS_AMA_CLEAN
+00D6: if 0
+0039:   8@ == -1
+004D: jump_if_false @IS_AC_FIRE
+0002: jump @IS_AC_FX
+:IS_AC_FIRE
+02D1: remove_script_fire 8@
+0006: 8@ = -1
+:IS_AC_FX
+00D6: if 0
+0039:   18@ == -1
+004D: jump_if_false @IS_AC_REL
+0002: jump @IS_AC_FX2
+:IS_AC_REL
+01C2: mark_char_as_no_longer_needed 18@
+0006: 18@ = -1
+:IS_AC_FX2
+00D6: if 0
+0039:   10@ == -1
+004D: jump_if_false @IS_AC_KILL
+0051: return
+:IS_AC_KILL
+0650: kill_fx_system 10@
+0006: 10@ = -1
+0051: return
+
+// stop drawing (the game clears script rectangles in the next frame)
+:IS_TEXT_OFF
+00D6: if 0
+0039:   20@ == 1
+004D: jump_if_false @IS_TO_DONE
+03F0: use_text_commands 0
+0006: 20@ = 0
+:IS_TO_DONE
+0051: return
+
+// end of the system: everything back to normal, buttons released by 004E
+:IS_END
+0050: gosub @IS_ALL_OFF
+0050: gosub @IS_TIMESCALE
+03E5: show_text_box 'ITXEND'
+004E: end_thread
+
+// timed effects: Tsukuyomi target released after 6 s, Amaterasu
+// fire/smoke/target after 8 s
+:IS_TIMED
+00D6: if 0
+002D:   3@ >= 31@
+004D: jump_if_false @IS_TM_AMA
+0050: gosub @IS_TSU_RELEASE
+:IS_TM_AMA
+00D6: if 0
+0039:   8@ == -1
+004D: jump_if_false @IS_TM_FIRE
+00D6: if 0
+0039:   10@ == -1
+004D: jump_if_false @IS_TM_FIRE
+00D6: if 0
+0039:   18@ == -1
+004D: jump_if_false @IS_TM_FIRE
+0051: return
+:IS_TM_FIRE
+00D6: if 0
+002D:   3@ >= 9@
+004D: jump_if_false @IS_TM_DONE
+0050: gosub @IS_AMA_CLEAN
+:IS_TM_DONE
+0051: return
+
+// =====================================================================
+//  BUTTONS (CLEO .8 slots 1-5)
+// =====================================================================
+:IS_BUTTONS
+00D6: if 0
+0256:   player 0 defined
+004D: jump_if_false @IS_B_DONE
+00D6: if 1
+09E7:   player 0 control_on
+80DF:   not char 0@ in_any_car
+004D: jump_if_false @IS_B_DONE
+// active-state mask: 1 ITACHI 2 SHARINGAN 4 SUSANOO 8 AMATERASU 16 TSUKUYOMI
+0006: 30@ = 0
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_BM_2
+000A: 30@ += 1
+:IS_BM_2
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IS_BM_3
+000A: 30@ += 2
+:IS_BM_3
+00D6: if 0
+0039:   7@ == 1
+004D: jump_if_false @IS_BM_4
+000A: 30@ += 4
+:IS_BM_4
+00D6: if 0
+0039:   8@ == -1
+004D: jump_if_false @IS_BM_4ON
+0002: jump @IS_BM_5
+:IS_BM_4ON
+000A: 30@ += 8
+:IS_BM_5
+00D6: if 0
+001D:   31@ > 3@
+004D: jump_if_false @IS_BM_SEND
+000A: 30@ += 16
+:IS_BM_SEND
+00D6: if 0
+003B:   30@ == 29@
+004D: jump_if_false @IS_BM_CHANGED
+0002: jump @IS_B_REQ
+:IS_BM_CHANGED
+0085: 29@ = 30@
+0050: gosub @IS_B_LEVELS
+:IS_B_REQ
+// ITACHI is always there; the ability buttons only while Itachi Mode is on.
+// One event per button per frame (no read loops, see IS_B_LEVELS).
+0E00: request_native_button 1
+0E01: get_native_button_event 1 24@
+00D6: if 0
+0039:   24@ == 1
+004D: jump_if_false @IS_B_EV1_HOLD
+0050: gosub @IS_TOGGLE
+0002: jump @IS_B_ABIL
+:IS_B_EV1_HOLD
+00D6: if 0
+0039:   24@ == 2
+004D: jump_if_false @IS_B_ABIL
+0002: jump @IS_END
+:IS_B_ABIL
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_B_DONE
+0E00: request_native_button 2
+0E00: request_native_button 3
+0E00: request_native_button 4
+0E00: request_native_button 5
+0E01: get_native_button_event 2 24@
+00D6: if 0
+0039:   24@ == 1
+004D: jump_if_false @IS_B_EV3
+0050: gosub @IS_SHARINGAN
+:IS_B_EV3
+0E01: get_native_button_event 3 24@
+00D6: if 0
+0039:   24@ == 1
+004D: jump_if_false @IS_B_EV4
+0050: gosub @IS_SUSANOO
+:IS_B_EV4
+0E01: get_native_button_event 4 24@
+00D6: if 0
+0039:   24@ == 1
+004D: jump_if_false @IS_B_EV5
+0050: gosub @IS_AMATERASU
+:IS_B_EV5
+0E01: get_native_button_event 5 24@
+00D6: if 0
+0039:   24@ == 1
+004D: jump_if_false @IS_B_DONE
+0050: gosub @IS_TSUKUYOMI
+:IS_B_DONE
+0051: return
+
+// write each button's active state (no loops: CLEO's anti-lag rule ends a
+// script's frame after a backwards jump to the same place 5 times)
+:IS_B_LEVELS
+0006: 24@ = 0
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_BL_1
+0006: 24@ = 1
+:IS_BL_1
+0E02: set_native_button_level 1 1 24@
+0006: 24@ = 0
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IS_BL_2
+0006: 24@ = 1
+:IS_BL_2
+0E02: set_native_button_level 2 1 24@
+0006: 24@ = 0
+00D6: if 0
+0039:   7@ == 1
+004D: jump_if_false @IS_BL_3
+0006: 24@ = 1
+:IS_BL_3
+0E02: set_native_button_level 3 1 24@
+0006: 24@ = 1
+00D6: if 0
+0039:   8@ == -1
+004D: jump_if_false @IS_BL_4
+0006: 24@ = 0
+:IS_BL_4
+0E02: set_native_button_level 4 1 24@
+0006: 24@ = 0
+00D6: if 0
+001D:   31@ > 3@
+004D: jump_if_false @IS_BL_5
+0006: 24@ = 1
+:IS_BL_5
+0E02: set_native_button_level 5 1 24@
+0051: return
+
+// =====================================================================
+//  ITACHI MODE ON / OFF
+// =====================================================================
+:IS_TOGGLE
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_TURN_ON
+0050: gosub @IS_ALL_OFF
+0006: 17@ = 2
+0050: gosub @IS_START_FADE
+03E5: show_text_box 'ITXOFF'
+0051: return
+:IS_TURN_ON
+0006: 1@ = 1
+0050: gosub @IS_PROOFS
+0085: 4@ = 3@
+000A: 4@ += 200
+0085: 14@ = 3@
+000A: 14@ += 1200
+0003: shake_cam 300
+0006: 17@ = 1
+0050: gosub @IS_START_FADE
+03E5: show_text_box 'ITXON'
+0051: return
+
+// =====================================================================
+//  SHARINGAN: slow motion 0.5 + red border, 5 chakra/s (game time)
+// =====================================================================
+:IS_SHARINGAN
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IS_SH_ON
+0006: 6@ = 0
+03E5: show_text_box 'ITXSHOF'
+0051: return
+:IS_SH_ON
+00D6: if 0
+0029:   2@ >= 20
+004D: jump_if_false @IS_LOW
+0006: 6@ = 1
+0085: 14@ = 3@
+000A: 14@ += 600
+0006: 17@ = 1
+0050: gosub @IS_START_FADE
+03E5: show_text_box 'ITXSHON'
+0051: return
+
+// =====================================================================
+//  SUSANOO: full proofs + purple ring, 10 chakra/s
+// =====================================================================
+:IS_SUSANOO
+00D6: if 0
+0039:   7@ == 1
+004D: jump_if_false @IS_SU_ON
+0006: 7@ = 0
+0050: gosub @IS_PROOFS
+03E5: show_text_box 'ITXSUOF'
+0051: return
+:IS_SU_ON
+00D6: if 0
+0029:   2@ >= 20
+004D: jump_if_false @IS_LOW
+0006: 7@ = 1
+0050: gosub @IS_PROOFS
+0003: shake_cam 250
+0006: 17@ = 3
+0050: gosub @IS_START_FADE
+03E5: show_text_box 'ITXSUON'
+0051: return
+
+:IS_LOW
+03E5: show_text_box 'ITXLOW'
+0051: return
+
+// target in front of CJ -> 25@ ped or -1 (same frame as its use)
+:IS_FIND_TARGET
+04C4: get_offset_from_char_in_world_coords 0@ 0.0 6.0 0.0 store_to 26@ 27@ 28@
+073F: get_random_char_in_sphere 26@ 27@ 28@ radius 7.0 civ 1 gang 1 criminal 1 store_to 25@
+0051: return
+
+// =====================================================================
+//  AMATERASU: real fire on the target + dark smoke, cost 35, 8 s
+// =====================================================================
+:IS_AMATERASU
+0050: gosub @IS_FIND_TARGET
+00D6: if 0
+0039:   25@ == -1
+004D: jump_if_false @IS_AM_GOT
+03E5: show_text_box 'ITXNOTG'
+0051: return
+:IS_AM_GOT
+0006: 24@ = 35
+0050: gosub @IS_PAY_KEEP
+00D6: if 0
+0039:   24@ == 1
+004D: jump_if_false @IS_LOW
+// one Amaterasu at a time: the previous fire/smoke is removed first
+0050: gosub @IS_AMA_CLEAN
+0085: 18@ = 25@
+0326: start_char_fire 25@ store_to 8@
+00A0: get_char_coordinates 25@ store_to 26@ 27@ 28@
+064B: create_fx_system "riot_smoke" 26@ 27@ 28@ type 1 store_to 10@
+064C: play_fx_system 10@
+0085: 9@ = 3@
+000A: 9@ += 8000
+0006: 17@ = 2
+0050: gosub @IS_START_FADE
+03E5: show_text_box 'ITXAMA'
+0051: return
+
+// pay without touching 25@ (the target): 24@ cost in -> 24@ 1 paid / 0
+:IS_PAY_KEEP
+00D6: if 0
+002D:   2@ >= 24@
+004D: jump_if_false @IS_PK_NO
+0062: 2@ -= 24@
+0085: 5@ = 3@
+000A: 5@ += 1000
+0006: 24@ = 1
+0051: return
+:IS_PK_NO
+0006: 24@ = 0
+0051: return
+
+// =====================================================================
+//  TSUKUYOMI: target puts its hands up for 6 s + slow motion 0.3 for
+//  0.6 s of game time (about 2 s) + red tint, cost 50
+// =====================================================================
+:IS_TSUKUYOMI
+0050: gosub @IS_FIND_TARGET
+00D6: if 0
+0039:   25@ == -1
+004D: jump_if_false @IS_TS_GOT
+03E5: show_text_box 'ITXNOTG'
+0051: return
+:IS_TS_GOT
+0006: 24@ = 50
+0050: gosub @IS_PAY_KEEP
+00D6: if 0
+0039:   24@ == 1
+004D: jump_if_false @IS_LOW
+0050: gosub @IS_TSU_RELEASE
+0085: 13@ = 25@
+05C4: task_hands_up 25@ time 6000
+0085: 11@ = 3@
+000A: 11@ += 600
+0085: 31@ = 3@
+000A: 31@ += 6000
+0006: 17@ = 1
+0050: gosub @IS_START_FADE
+03E5: show_text_box 'ITXTSU'
+0051: return
+
+// =====================================================================
+//  RENDER: once per frame
+// =====================================================================
+:IS_DRAW
+00D6: if 0
+003B:   19@ == 3@
+004D: jump_if_false @IS_D_NEW
+0051: return
+:IS_D_NEW
+0085: 19@ = 3@
+00D6: if 0
+0039:   1@ == 1
+004D: jump_if_false @IS_D_DONE
+00D6: if 0
+0256:   player 0 defined
+004D: jump_if_false @IS_D_DONE
+00D6: if 0
+09E7:   player 0 control_on
+004D: jump_if_false @IS_D_WORLD
+03F0: use_text_commands 1
+0006: 20@ = 1
+// chakra bar (real value 2@): 320,30 168x14, fill from x=240
+038E: draw_rect 320.0 30.0 168.0 14.0 rgba 0 0 0 170
+0093: 26@ = 2@
+0013: 26@ *= 1.6
+0087: 27@ = 26@
+0017: 27@ /= 2.0
+000B: 27@ += 240.0
+038E: draw_rect 27@ 30.0 26@ 8.0 rgba 40 120 255 230
+// Sharingan: red screen border
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IS_D_TSU
+038E: draw_rect 320.0 6.0 640.0 12.0 rgba 200 0 0 90
+038E: draw_rect 320.0 442.0 640.0 12.0 rgba 200 0 0 90
+038E: draw_rect 6.0 224.0 12.0 424.0 rgba 200 0 0 90
+038E: draw_rect 634.0 224.0 12.0 424.0 rgba 200 0 0 90
+// Tsukuyomi: red tint over the whole screen during the slow motion
+:IS_D_TSU
+00D6: if 0
+001D:   11@ > 3@
+004D: jump_if_false @IS_D_WORLD
+038E: draw_rect 320.0 224.0 640.0 448.0 rgba 150 0 0 70
+:IS_D_WORLD
+00A0: get_char_coordinates 0@ store_to 21@ 22@ 23@
+// red glow
+00D6: if 0
+001D:   14@ > 3@
+004D: jump_if_false @IS_D_EYES
+0087: 28@ = 23@
+000B: 28@ += 0.3
+024F: draw_corona 21@ 22@ 28@ radius 1.5 type 0 flare 0 rgb 255 0 0
+// Sharingan: small red glow at eye height
+:IS_D_EYES
+00D6: if 0
+0039:   6@ == 1
+004D: jump_if_false @IS_D_SU
+0087: 28@ = 23@
+000B: 28@ += 0.75
+024F: draw_corona 21@ 22@ 28@ radius 0.35 type 0 flare 0 rgb 255 0 0
+// Susanoo: 6 purple coronas in a 1.2 m ring + one above the head
+:IS_D_SU
+00D6: if 0
+0039:   7@ == 1
+004D: jump_if_false @IS_D_DONE
+0087: 28@ = 23@
+000B: 28@ += 0.2
+0087: 26@ = 21@
+000B: 26@ += 1.2
+024F: draw_corona 26@ 22@ 28@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 26@ = 21@
+000B: 26@ += 0.6
+0087: 27@ = 22@
+000B: 27@ += 1.039
+024F: draw_corona 26@ 27@ 28@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 26@ = 21@
+000B: 26@ += -0.6
+024F: draw_corona 26@ 27@ 28@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 26@ = 21@
+000B: 26@ += -1.2
+024F: draw_corona 26@ 22@ 28@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 26@ = 21@
+000B: 26@ += -0.6
+0087: 27@ = 22@
+000B: 27@ += -1.039
+024F: draw_corona 26@ 27@ 28@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 26@ = 21@
+000B: 26@ += 0.6
+024F: draw_corona 26@ 27@ 28@ radius 0.9 type 0 flare 0 rgb 150 60 255
+0087: 28@ = 23@
+000B: 28@ += 1.4
+024F: draw_corona 21@ 22@ 28@ radius 1.8 type 0 flare 0 rgb 110 40 200
+:IS_D_DONE
+0051: return
+
+// =====================================================================
+//  SCREEN FADE FLASH (same as Phase 1): 17@ 1 red / 2 dark / 3 purple
+// =====================================================================
+:IS_START_FADE
+00D6: if 0
+016B:   fading
+004D: jump_if_false @IS_SF_GO
+0051: return
+:IS_SF_GO
+00D6: if 0
+0039:   17@ == 3
+004D: jump_if_false @IS_SF_RED
+0169: set_fading_colour 110 30 190
+0002: jump @IS_SF_FADE
+:IS_SF_RED
+00D6: if 0
+0039:   17@ == 1
+004D: jump_if_false @IS_SF_DARK
+0169: set_fading_colour 180 0 0
+0002: jump @IS_SF_FADE
+:IS_SF_DARK
+0169: set_fading_colour 0 0 0
+:IS_SF_FADE
+016A: do_fade 120 direction 0
+0006: 15@ = 1
+0085: 16@ = 3@
+000A: 16@ += 150
+0051: return
+// every frame, even without a player, so the screen always clears
+:IS_FADE
+00D6: if 0
+0039:   15@ == 1
+004D: jump_if_false @IS_FD_DONE
+00D6: if 0
+002D:   3@ >= 16@
+004D: jump_if_false @IS_FD_DONE
+016A: do_fade 400 direction 1
+0006: 15@ = 0
+:IS_FD_DONE
+0051: return

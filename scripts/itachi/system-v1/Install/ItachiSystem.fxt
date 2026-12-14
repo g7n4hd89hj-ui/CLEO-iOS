@@ -1,0 +1,20 @@
+// Itachi System text (ItachiSystem.csi, CLEO iOS 2.6.2~gta2.2.21.8). Keys start with ITX.
+ITXB1 ITACHI
+ITXB2 SHARINGAN
+ITXB3 SUSANOO
+ITXB4 AMATERASU
+ITXB5 TSUKUYOMI
+ITXNEED Itachi System needs CLEO 2.6.2~gta2.2.21.8 (labelled buttons). It did nothing and has ended.
+ITXRDY Itachi System ready. Tap ITACHI to start. Hold ITACHI for 2 seconds to switch everything off and end. Drag a button to move it.
+ITXON Itachi Mode ON. Abilities: SHARINGAN, SUSANOO, AMATERASU, TSUKUYOMI.
+ITXOFF Itachi Mode OFF. All abilities off.
+ITXEND Itachi System ended. Everything is back to normal.
+ITXEMP Out of chakra: Sharingan and Susanoo OFF.
+ITXLOW Not enough chakra.
+ITXNOTG No target in front of you (a person on foot up to about 13 metres ahead; never police or mission characters).
+ITXSHON Sharingan ON: slow motion. Uses 5 chakra per second.
+ITXSHOF Sharingan OFF.
+ITXSUON Susanoo ON: protected from bullets, melee, fire, explosions and falls. Uses 10 chakra per second.
+ITXSUOF Susanoo OFF.
+ITXAMA Amaterasu: target set on fire (35 chakra).
+ITXTSU Tsukuyomi: target frozen for 6 seconds (50 chakra).

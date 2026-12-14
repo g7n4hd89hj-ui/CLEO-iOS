@@ -1,0 +1,2 @@
+ItachiSystem.csi: 542 reachable instructions, decoded to byte 3994 of 3994; unknown/errors: none; flagged by CLEO: none
+result: OK - CLEO enables it (no ScriptIssue)

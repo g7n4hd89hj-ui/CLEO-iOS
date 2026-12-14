@@ -1,0 +1,20 @@
+CAUGHT  runs on .7                                           FAIL CLEO .8: labels for slots 1-5 set once (FXT keys ITXB1-5)
+CAUGHT  time scale not restored on Sharingan off             FAIL start: stale slow motion cleared (time scale 1.0 written once), ready message
+CAUGHT  Sharingan survives Itachi OFF                        FAIL Itachi OFF with everything on: abilities off, speed 1.0, proofs off, fire/smoke remov
+CAUGHT  Susanoo no full proofs                               FAIL Susanoo: full proofs while on
+CAUGHT  no drain for Susanoo                                 FAIL Susanoo drains 10 per second   [0]
+CAUGHT  no auto-off at 0                                     FAIL Sharingan + Susanoo together drain 15/s; at 0 both switch off (ITXEMP)
+CAUGHT  fire not removed on Itachi OFF                       FAIL after 8 s: fire and smoke removed, target released (created_by back to 1)
+CAUGHT  target never released                                FAIL after 8 s: fire and smoke removed, target released (created_by back to 1)
+CAUGHT  Tsukuyomi target never released                      FAIL Tsukuyomi: target released after the effect
+CAUGHT  gang members not targetable                          FAIL Amaterasu: fire on the nearest valid ped in front (gang 100, not cop/mission ped)
+CAUGHT  no cost for Amaterasu                                FAIL Amaterasu: costs 35 chakra   [100]
+CAUGHT  no slowmo off in cutscene                            FAIL cutscene: Sharingan off and normal speed, Susanoo kept
+CAUGHT  death keeps abilities                                FAIL wasted/busted: normal speed at once (while the player is gone), fire removed
+CAUGHT  ability buttons shown while OFF                      FAIL Itachi OFF: only the ITACHI button is shown
+CAUGHT  hold ITACHI ignored                                  FAIL hold ITACHI: system ends with everything restored
+CAUGHT  chakra drops in a burst after pause                  FAIL 5 s pause: chakra does not drop in a burst   [98 -> 70]
+CAUGHT  Tsukuyomi slow motion never ends                     FAIL Tsukuyomi: target gets hands-up for 6 s
+
+17/17 mutations caught
+note: removing the once-per-frame draw guard is an equivalent mutation on .8 (one loop = one frame); the guard is kept as a safety net

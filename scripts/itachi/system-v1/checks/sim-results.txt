@@ -1,0 +1,54 @@
+PASS CLEO .7: "needs CLEO .8" and ends; nothing else touched
+PASS CLEO .8: labels for slots 1-5 set once (FXT keys ITXB1-5)
+PASS start: stale slow motion cleared (time scale 1.0 written once), ready message
+PASS Itachi OFF: only the ITACHI button is shown
+PASS one loop = one frame on .8 (button requested every frame)
+PASS tap ITACHI: Itachi ON, Itachi proofs, ability buttons 2-5 shown
+PASS ITACHI button lit, abilities grey (0E02 only on change)
+PASS chakra bar drawn in every frame while ON (2 rectangles), never stacked
+PASS tap ITACHI again: OFF, proofs off, bar gone, only ITACHI shown
+PASS in a car / cutscene the buttons are hidden
+PASS regeneration +5 per second (fixed schedule)   [40 -> 64 in 4.95 s]
+PASS Susanoo drains 10 per second   [10]
+PASS Sharingan drains 5 per second of GAME time (slow motion: ~2.5 per real second)   [11 chakra over 2.26 game s]
+PASS Sharingan + Susanoo together drain 15/s; at 0 both switch off (ITXEMP)
+PASS after chakra ran out: Itachi proofs again, normal speed
+PASS Sharingan: time scale 0.5 written once on, 1.0 once off   [[1.0, 0.5, 1.0]]
+PASS Sharingan: red border (4 rects) + bar in every frame
+PASS Sharingan: red eye glow every frame
+PASS Sharingan needs 20 chakra (ITXLOW)
+PASS Susanoo: full proofs while on
+PASS Susanoo: 7 purple coronas every frame (incl. the frame it starts), each from its own 024F
+PASS Susanoo off: Itachi proofs at that moment
+PASS Amaterasu: fire on the nearest valid ped in front (gang 100, not cop/mission ped)
+PASS Amaterasu: dark smoke FX created and playing
+PASS Amaterasu: costs 35 chakra   [65]
+PASS Amaterasu: button lit while burning
+PASS mission ped and cop untouched
+PASS after 8 s: fire and smoke removed, target released (created_by back to 1)
+PASS second Amaterasu: previous fire/smoke removed and its target released first
+PASS no target: ITXNOTG, no chakra spent, nothing created
+PASS smoke effect unknown on this device (-1): fire still works, nothing crashes
+PASS Tsukuyomi: target gets hands-up for 6 s
+PASS Tsukuyomi: hands-up task on the nearest valid ped, costs 50
+PASS Tsukuyomi: slow motion 0.3, then back to 1.0   [[1.0, 0.3, 1.0]]
+PASS Tsukuyomi: red screen tint during the slow motion (~2 s real time)   [1.88 s]
+PASS Tsukuyomi: target released after the effect
+PASS Tsukuyomi during Sharingan: 0.5 -> 0.3 -> back to 0.5 (never 1.0 in between)   [[1.0, 0.5, 0.3, 0.5]]
+PASS Itachi OFF with everything on: abilities off, speed 1.0, proofs off, fire/smoke removed, target released
+PASS Itachi OFF: no bar, no coronas, only ITACHI button
+PASS wasted/busted: normal speed at once (while the player is gone), fire removed
+PASS wasted/busted: proofs off and Itachi OFF when the player is back
+PASS cutscene: Sharingan off and normal speed, Susanoo kept
+PASS hold ITACHI: system ends with everything restored
+PASS after the end: no button requests (buttons disappear)
+PASS all four together: one bar only, rect count bounded
+PASS time scale written only on changes
+PASS 5 s pause: chakra does not drop in a burst   [98 -> 95]
+PASS 16 ms frames: bar and Susanoo ring in every frame
+PASS 50 ms frames: bar and Susanoo ring in every frame
+PASS bar present in EVERY frame while ON, also in frames where buttons change state
+PASS 6 queued taps: handled one per frame, no frame without the bar
+PASS CLEO anti-lag never cuts a frame short (no loops in the per-frame path)
+
+result: OK
