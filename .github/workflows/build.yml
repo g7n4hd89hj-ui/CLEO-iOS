@@ -13,7 +13,7 @@ on:
         required: false
         default: 'macos-latest'
         type: choice
-        options: [macos-latest, macos-15, macos-26, macos-15-intel]
+        options: [macos-latest, macos-15, macos-26, macos-15-intel, ubuntu-probe]
       variants:
         description: 'Packages to build'
         required: false
@@ -22,7 +22,16 @@ on:
         options: [both, rootless, rootful]
 
 jobs:
+  # Diagnostic only (runner=ubuntu-probe): shows whether this repository gets any GitHub-hosted
+  # runner when macOS jobs are not picked up. Builds nothing.
+  runner-probe:
+    if: ${{ inputs.runner == 'ubuntu-probe' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "hosted Linux runner acquired at $(date -u)"; uname -a
+
   build:
+    if: ${{ inputs.runner != 'ubuntu-probe' }}
     # Pushes/tags keep using macos-latest. A manual run can pick another hosted macOS pool; every
     # pool cross-compiles the same aarch64-apple-ios target with the iPhoneOS SDK.
     runs-on: ${{ inputs.runner || 'macos-latest' }}
