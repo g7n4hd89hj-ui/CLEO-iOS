@@ -284,3 +284,30 @@ command database; definitions added to the checker in code):
 
 Not yet verified: compilation for iOS (CI), and everything on the device: touch isolation,
 simultaneous touches, appearance, hide/show timing.
+
+## 2.6.2~gta2.2.21.8: labelled native buttons (slots 1-7)
+
+Includes 2.2.21.7 unchanged for slot 0 (Turbo, "TURBO nX" + close button). Made for the Itachi
+system, usable by any script.
+
+- **Slots 1-7** are labelled buttons: main button only (124 x 40 pt), no close button, tap / hold
+  (2 s) / drag like Turbo. `0E01` returns 1 tap, 2 hold (never 3).
+- **`0E03 set_native_button_label {slot} {'KEY'} {r} {g} {b}`**: the label is the text of `KEY`
+  from a .fxt file loaded by CLEO (`text::get_custom_text`; the key itself if missing); r g b is the
+  colour while the button is active (`0E02` active flag); inactive buttons are grey. The key is a
+  short string (type 0x09) or a length-prefixed string (type 0x0E). Ignored for slot 0.
+- **Version query:** `0E01 -1 var` stores `API_VERSION` (2). 2.2.21.7 stores 0 for any slot it
+  does not accept, so a script can refuse to run on .7 without using a command .7 does not know.
+- **Layout:** labelled slots start in a column near the left edge from 28% of the screen height,
+  one button + 10 pt apart (`default_position`). When a slot is shown it is moved to the nearest
+  place that does not overlap another button already on screen (`free_position`); a drag that ends
+  on another button returns to where it began (`drop_position`). Positions are saved per slot in
+  `Documents/cleo_native_buttons.txt` as before.
+- **Scheduling:** `0E00`-`0E03` no longer end the script's turn for the frame (all other commands
+  CLEO runs itself - 004E, 00E1, 0DDC, 0DDD, 0DE0 - still do, exactly as before). A script that
+  shows five buttons calls these commands 10+ times per loop; ending the frame after each would
+  spread one loop over many frames, past the 0.25 s request timeout. Turbo scripts written for .7
+  keep working; their loops now take fewer frames.
+- Host tests: `native_button_logic` +9 (63 total): slot range, Turbo layout unchanged, default
+  column without overlap on iPad and phone screens, free placement on a crowded screen, drop on
+  another button, label text, colour clamp, stored positions.

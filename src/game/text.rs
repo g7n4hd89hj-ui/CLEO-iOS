@@ -27,6 +27,15 @@ fn get_gxt_string(text_obj_ptr: usize, key: *const c_char) -> *const u16 {
     call_original!(targets::get_gxt_string, text_obj_ptr, key)
 }
 
+/// Text of an FXT key loaded by CLEO (from a .fxt file), if there is one. Used for native button
+/// labels (0E03).
+pub fn get_custom_text(key: &str) -> Option<String> {
+    let custom_strings = CUSTOM_STRINGS.lock().ok()?;
+    let value = custom_strings.get(key)?;
+    let end = value.iter().position(|&c| c == 0).unwrap_or(value.len());
+    Some(String::from_utf16_lossy(&value[..end]))
+}
+
 /// Add a key-value pair to the string map. Returns true if the key was already present. If the key is present, the value
 /// will be overwritten.
 pub fn set_kv(key: &str, value: &str) -> bool {

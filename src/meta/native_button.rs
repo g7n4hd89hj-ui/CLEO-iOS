@@ -1,8 +1,9 @@
-//! CLEO native on-screen buttons (2.2.21.7).
+//! CLEO native on-screen buttons (2.2.21.7; labelled slots 1..=7 added in 2.2.21.8).
 //!
 //! A slot is a real iOS view (`CLEONativeButtonView`, a UIView subclass declared here) added to the
-//! key window above GTA's view, plus a small close (✕) view. In 2.2.21.7 only slot 0 (Turbo) can be
-//! used by scripts.
+//! key window above GTA's view. Slot 0 (Turbo) also has a small close (✕) view and is unchanged from
+//! 2.2.21.7. Slots 1..=7 are labelled buttons: the script sets their text (an FXT key) and colour
+//! with 0E03, they have no close view, and they are placed so they never overlap another button.
 //!
 //! Touch isolation: GTA receives touches only through `touchesBegan/Moved/Ended/Cancelled` on its own
 //! view (callers of the touch handler 0x100038ba4 at 0x10003308c/0x10003325c/0x100033428/
@@ -26,7 +27,7 @@
 
 use super::gui::{colours, CGPoint, CGRect};
 use super::native_button_logic::{
-    self as logic, ButtonEvent, GestureTracker, MoveResult, Position,
+    self as logic, ButtonEvent, GestureTracker, MoveResult, Position, SlotKind,
 };
 use objc::{
     declare::ClassDecl,
@@ -62,6 +63,9 @@ struct Slot {
     owner: usize,
     level: i32,
     active: bool,
+    /// Labelled slots only: text and colour (while active) set by 0E03.
+    label_text: String,
+    rgb: (u8, u8, u8),
     events: logic::EventQueue,
 
     // Main-thread state.
@@ -70,6 +74,9 @@ struct Slot {
     close_tracker: GestureTracker,
     drag_start: Position,
     position: Position,
+    /// True once the position came from the settings file or a drag; otherwise a labelled slot
+    /// starts at its default place in the left column.
+    position_known: bool,
     /// UIKit objects, stored as addresses because raw pointers are not `Send`. Only used on the
     /// main thread. 0 = not created yet.
     main_view: usize,
@@ -84,12 +91,15 @@ impl Slot {
             owner: 0,
             level: 1,
             active: false,
+            label_text: String::new(),
+            rgb: ACTIVE_RGB,
             events: logic::EventQueue::default(),
             shown: false,
             main_tracker: GestureTracker::new(true),
             close_tracker: GestureTracker::new(false),
             drag_start: logic::DEFAULT_POSITION,
             position: logic::DEFAULT_POSITION,
+            position_known: false,
             main_view: 0,
             close_view: 0,
             label: 0,
@@ -178,6 +188,28 @@ pub fn set_level(slot: usize, level: i32, active: bool) {
     }
 }
 
+/// 0E03: label text and active colour of a labelled slot (1..). Ignored for Turbo's slot, whose
+/// label stays "TURBO nX".
+pub fn set_label(slot: usize, text: String, rgb: (u8, u8, u8)) {
+    if logic::slot_kind(slot) != SlotKind::Labelled {
+        log::warn!("0E03: slot {slot} keeps its own label");
+        return;
+    }
+
+    let changed = {
+        let mut state = state();
+        let slot_state = &mut state.slots[slot];
+        let changed = slot_state.label_text != text || slot_state.rgb != rgb;
+        slot_state.label_text = text;
+        slot_state.rgb = rgb;
+        changed
+    };
+
+    if changed {
+        dispatch::Queue::main().exec_async(move || refresh_label(slot));
+    }
+}
+
 /// A script ended (004E): release the slots it requested, at once.
 pub fn script_ended(owner: usize) {
     let mut state = state();
@@ -232,6 +264,7 @@ fn watchdog_tick() {
         for (slot, pos) in state.slots.iter_mut().zip(stored.iter()) {
             if let Some(pos) = pos {
                 slot.position = *pos;
+                slot.position_known = true;
             }
         }
     }
@@ -250,10 +283,14 @@ fn watchdog_tick() {
         let wanted = !blocked && slot.last_request.is_some();
 
         if wanted && !slot.shown {
-            show_slot(index, slot);
+            let occupied = occupied_by_others(&state.slots, index);
+            let slot = &mut state.slots[index];
+            show_slot(index, slot, &occupied);
         } else if !wanted && slot.shown {
             hide_slot(index, slot);
         }
+
+        let slot = &mut state.slots[index];
 
         if slot.shown {
             if let Some(event) = slot.main_tracker.tick(uptime) {
@@ -296,7 +333,19 @@ fn to_rect(frame: [f64; 4]) -> CGRect {
     CGRect::new(frame[0], frame[1], frame[2], frame[3])
 }
 
-fn show_slot(index: usize, slot: &mut Slot) {
+/// Screen rectangles of every other slot that is on screen now (for overlap-free placement).
+fn occupied_by_others(slots: &[Slot], index: usize) -> Vec<[f64; 4]> {
+    let (w, h) = window_size(key_window());
+
+    slots
+        .iter()
+        .enumerate()
+        .filter(|(i, slot)| *i != index && slot.shown)
+        .map(|(i, slot)| logic::occupied_rect(slot.position, logic::slot_kind(i), w, h))
+        .collect()
+}
+
+fn show_slot(index: usize, slot: &mut Slot, occupied: &[[f64; 4]]) {
     let window = key_window();
 
     if window.is_null() {
@@ -313,21 +362,31 @@ fn show_slot(index: usize, slot: &mut Slot) {
         }
 
         let (w, h) = window_size(window);
-        slot.position = logic::clamp_position(slot.position, w, h);
-        place_views(slot, w, h);
+        let kind = logic::slot_kind(index);
+
+        if !slot.position_known && kind == SlotKind::Labelled {
+            slot.position = logic::default_position(index, w, h);
+        }
+
+        // Never on top of another button that is already on screen.
+        slot.position = logic::free_position(slot.position, kind, occupied, w, h);
+        place_views_at(index, slot, w, h);
 
         let main = slot.main_view as *mut Object;
-        let close = slot.close_view as *mut Object;
         let _: () = msg_send![window, addSubview: main];
-        let _: () = msg_send![window, addSubview: close];
         let _: () = msg_send![window, bringSubviewToFront: main];
-        let _: () = msg_send![window, bringSubviewToFront: close];
+
+        if slot.close_view != 0 {
+            let close = slot.close_view as *mut Object;
+            let _: () = msg_send![window, addSubview: close];
+            let _: () = msg_send![window, bringSubviewToFront: close];
+        }
     }
 
     slot.main_tracker = GestureTracker::new(true);
     slot.close_tracker = GestureTracker::new(false);
     slot.shown = true;
-    apply_label(slot);
+    apply_label(index, slot);
     log::info!("native button {index} shown");
 }
 
@@ -335,6 +394,9 @@ fn hide_slot(index: usize, slot: &mut Slot) {
     unsafe {
         if slot.main_view != 0 {
             let _: () = msg_send![slot.main_view as *mut Object, removeFromSuperview];
+        }
+
+        if slot.close_view != 0 {
             let _: () = msg_send![slot.close_view as *mut Object, removeFromSuperview];
         }
     }
@@ -350,16 +412,19 @@ fn hide_slot(index: usize, slot: &mut Slot) {
     log::info!("native button {index} hidden");
 }
 
-fn place_views(slot: &Slot, w: f64, h: f64) {
+fn place_views_at(index: usize, slot: &Slot, w: f64, h: f64) {
     if slot.main_view == 0 {
         return;
     }
 
-    let (main, close) = logic::frames(slot.position, w, h);
+    let (main, close) = logic::frames_kind(slot.position, logic::slot_kind(index), w, h);
 
     unsafe {
         let _: () = msg_send![slot.main_view as *mut Object, setFrame: to_rect(main)];
-        let _: () = msg_send![slot.close_view as *mut Object, setFrame: to_rect(close)];
+
+        if slot.close_view != 0 {
+            let _: () = msg_send![slot.close_view as *mut Object, setFrame: to_rect(close)];
+        }
     }
 }
 
@@ -368,18 +433,26 @@ fn refresh_label(index: usize) {
 
     if let Some(slot) = state.slots.get_mut(index) {
         if slot.shown {
-            apply_label(slot);
+            apply_label(index, slot);
         }
     }
 }
 
-fn apply_label(slot: &Slot) {
+fn apply_label(index: usize, slot: &Slot) {
     if slot.main_view == 0 {
         return;
     }
 
-    let text = logic::label_text(slot.level, slot.active);
-    let rgb = if slot.active { ACTIVE_RGB } else { IDLE_RGB };
+    let (text, rgb) = match logic::slot_kind(index) {
+        SlotKind::Turbo => (
+            logic::label_text(slot.level, slot.active),
+            if slot.active { ACTIVE_RGB } else { IDLE_RGB },
+        ),
+        SlotKind::Labelled => (
+            logic::labelled_text(&slot.label_text, index),
+            if slot.active { slot.rgb } else { IDLE_RGB },
+        ),
+    };
 
     unsafe {
         let label = slot.label as *mut Object;
@@ -463,20 +536,30 @@ unsafe fn new_label(frame: CGRect, text: &str, size: f64) -> *mut Object {
     label
 }
 
-/// Returns (main view, its label, close view).
+/// Returns (main view, its label, close view). Labelled slots have no close view (0).
 unsafe fn create_views(slot: usize) -> (*mut Object, *mut Object, *mut Object) {
-    let main_frame = CGRect::new(0.0, 0.0, logic::BUTTON_WIDTH, logic::BUTTON_HEIGHT);
+    let kind = logic::slot_kind(slot);
+    let (bw, bh) = logic::main_size(kind);
+    let main_frame = CGRect::new(0.0, 0.0, bw, bh);
     let main = new_view(slot, PART_MAIN, main_frame);
     let main_layer: *mut Object = msg_send![main, layer];
-    let _: () = msg_send![main_layer, setCornerRadius: 12.0f64];
+    let _: () = msg_send![main_layer, setCornerRadius: if kind == SlotKind::Turbo { 12.0f64 } else { 10.0f64 }];
     let _: () = msg_send![main, setBackgroundColor: colours::get(IDLE_RGB, 1.0)];
 
+    let initial = match kind {
+        SlotKind::Turbo => logic::label_text(1, false),
+        SlotKind::Labelled => logic::labelled_text("", slot),
+    };
     let label = new_label(
-        CGRect::new(6.0, 0.0, logic::BUTTON_WIDTH - 12.0, logic::BUTTON_HEIGHT),
-        &logic::label_text(1, false),
-        18.0,
+        CGRect::new(6.0, 0.0, bw - 12.0, bh),
+        &initial,
+        if kind == SlotKind::Turbo { 18.0 } else { 16.0 },
     );
     let _: () = msg_send![main, addSubview: label];
+
+    if kind == SlotKind::Labelled {
+        return (main, label, std::ptr::null_mut());
+    }
 
     let close_frame = CGRect::new(0.0, 0.0, logic::CLOSE_SIZE, logic::CLOSE_SIZE);
     let close = new_view(slot, PART_CLOSE, close_frame);
@@ -554,7 +637,7 @@ fn handle_touch(this: &mut Object, touches: *mut Object, phase: Phase) {
         return;
     }
 
-    if part == PART_CLOSE {
+    if part == PART_CLOSE && slot.close_view != 0 {
         match phase {
             Phase::Began => slot.close_tracker.down(time, point.x, point.y),
             Phase::Moved => {
@@ -582,27 +665,32 @@ fn handle_touch(this: &mut Object, touches: *mut Object, phase: Phase) {
         Phase::Moved => {
             if let MoveResult::Drag { dx, dy } = slot.main_tracker.moved(time, point.x, point.y) {
                 let (w, h) = window_size(window);
-                slot.position = logic::dragged_position(slot.drag_start, dx, dy, w, h);
-                place_views(slot, w, h);
+                let kind = logic::slot_kind(slot_index);
+                slot.position = logic::dragged_position_kind(slot.drag_start, dx, dy, kind, w, h);
+                place_views_at(slot_index, slot, w, h);
             }
         }
 
-        Phase::Ended => {
-            let (event, was_drag) = slot.main_tracker.up(time);
+        Phase::Ended | Phase::Cancelled => {
+            let (event, was_drag) = match phase {
+                Phase::Ended => slot.main_tracker.up(time),
+                _ => (None, slot.main_tracker.cancel()),
+            };
 
             if let Some(event) = event {
                 slot.events.push(event);
             }
 
             if was_drag {
-                let position = slot.position;
-                drop(state);
-                save_positions_from(position, slot_index);
-            }
-        }
-
-        Phase::Cancelled => {
-            if slot.main_tracker.cancel() {
+                // Dropped on another button: back to where the drag began.
+                let (w, h) = window_size(window);
+                let occupied = occupied_by_others(&state.slots, slot_index);
+                let slot = &mut state.slots[slot_index];
+                let kind = logic::slot_kind(slot_index);
+                slot.position =
+                    logic::drop_position(slot.position, slot.drag_start, kind, &occupied, w, h);
+                slot.position_known = true;
+                place_views_at(slot_index, slot, w, h);
                 let position = slot.position;
                 drop(state);
                 save_positions_from(position, slot_index);

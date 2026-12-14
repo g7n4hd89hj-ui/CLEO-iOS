@@ -430,6 +430,13 @@ fn add_native_button_commands(commands: &mut HashMap<u16, Command>) {
         is_output: false,
     };
 
+    let string = || Param {
+        param_type: ParamType::String,
+        location: Location::Immediate,
+        is_variadic: false,
+        is_output: false,
+    };
+
     let output = || Param {
         param_type: ParamType::Integer,
         location: Location::Local,
@@ -444,6 +451,11 @@ fn add_native_button_commands(commands: &mut HashMap<u16, Command>) {
             0x0e02,
             "SET_NATIVE_BUTTON_LEVEL",
             vec![value(), value(), value()],
+        ),
+        (
+            0x0e03,
+            "SET_NATIVE_BUTTON_LABEL",
+            vec![value(), string(), value(), value(), value()],
         ),
     ];
 

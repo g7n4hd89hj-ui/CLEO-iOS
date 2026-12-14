@@ -260,8 +260,11 @@ impl CleoScript {
         };
 
         if self.update_override(opcode) {
-            // We're done here.
-            return true;
+            // We're done here. Every command CLEO runs itself ends the script's turn for this frame,
+            // except the native button commands (2.2.21.8): a script that shows several buttons
+            // calls them several times per loop, and ending the frame after each one would spread
+            // one loop over many frames, past the buttons' 0.25 s request timeout.
+            return !matches!(opcode, 0x0e00..=0x0e03);
         }
 
         type Handler = fn(*mut GameScript, u16) -> u8;
@@ -447,11 +450,16 @@ impl CleoScript {
                 let slot = unsafe { *hook::slide::<*const i32>(crate::addr::SCRIPT_PARAMS) };
                 let destination: *mut i32 = self.read_variable_arg();
 
-                let event = match crate::meta::native_button_logic::script_slot(slot) {
-                    Some(slot) => crate::meta::native_button::take_event(slot),
-                    None => {
-                        log::warn!("0E01: native button slot {slot} is not available");
-                        0
+                let event = if slot == crate::meta::native_button_logic::VERSION_QUERY_SLOT {
+                    // 2.2.21.7 answers 0 here (unknown slot); 2.2.21.8 reports its button API.
+                    crate::meta::native_button_logic::API_VERSION
+                } else {
+                    match crate::meta::native_button_logic::script_slot(slot) {
+                        Some(slot) => crate::meta::native_button::take_event(slot),
+                        None => {
+                            log::warn!("0E01: native button slot {slot} is not available");
+                            0
+                        }
                     }
                 };
 
@@ -479,7 +487,67 @@ impl CleoScript {
                 true
             }
 
+            // 0E03 set_native_button_label {slot} {'FXT key'} {r} {g} {b}   (2.2.21.8)
+            //   Label = the key's text from a loaded .fxt file (the key itself if there is none);
+            //   r g b = colour while the button is active. Slots 1..=7 only.
+            0x0e03 => {
+                self.collect_value_args(1);
+                let slot = unsafe { *hook::slide::<*const i32>(crate::addr::SCRIPT_PARAMS) };
+                let key = self.read_short_string_arg();
+                self.collect_value_args(3);
+
+                let (r, g, b) = unsafe {
+                    let args: *const i32 = hook::slide(crate::addr::SCRIPT_PARAMS);
+                    (args.read(), args.add(1).read(), args.add(2).read())
+                };
+
+                match (key, crate::meta::native_button_logic::script_slot(slot)) {
+                    (Some(key), Some(slot)) => {
+                        use crate::meta::native_button_logic::colour_component as c;
+                        let text = crate::game::text::get_custom_text(&key).unwrap_or(key);
+                        crate::meta::native_button::set_label(slot, text, (c(r), c(g), c(b)));
+                    }
+                    (None, _) => log::warn!("0E03: label must be a short string ('KEY')"),
+                    (_, None) => log::warn!("0E03: native button slot {slot} is not available"),
+                }
+
+                true
+            }
+
             _ => false,
+        }
+    }
+
+    /// Reads one string argument written as a short string literal (type 0x09, 8 bytes) or a
+    /// length-prefixed string (type 0x0E), and moves the instruction pointer past it. Any other
+    /// type cannot be skipped safely; it is reported and None is returned (the argument bytes of
+    /// other types are skipped by their known sizes so the script stays aligned).
+    fn read_short_string_arg(&mut self) -> Option<String> {
+        unsafe {
+            let mut p = self.game_script.ip as *const u8;
+            let kind = p.read();
+            p = p.add(1);
+
+            let (bytes, size): (Vec<u8>, usize) = match kind {
+                0x09 => ((0..8).map(|i| p.add(i).read()).collect(), 8),
+                0x0e => {
+                    let len = p.read() as usize;
+                    ((0..len).map(|i| p.add(1 + i).read()).collect(), 1 + len)
+                }
+                0x01 | 0x06 => (vec![], 4),
+                0x02 | 0x03 | 0x05 | 0x0a | 0x0b => (vec![], 2),
+                0x04 => (vec![], 1),
+                _ => (vec![], 0),
+            };
+
+            self.game_script.ip = p.add(size) as *const u16;
+
+            if kind != 0x09 && kind != 0x0e {
+                return None;
+            }
+
+            let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+            Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
         }
     }
 }

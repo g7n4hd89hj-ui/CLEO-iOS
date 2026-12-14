@@ -1,4 +1,4 @@
-//! Pure logic for CLEO's native on-screen buttons (2.2.21.7).
+//! Pure logic for CLEO's native on-screen buttons (2.2.21.7, labelled slots added in 2.2.21.8).
 //!
 //! This module has no dependencies (not even on other CLEO modules) so that it is compiled and
 //! unit-tested on the host by `tools/port-tests`. Everything that talks to UIKit or to scripts lives
@@ -19,12 +19,35 @@ pub const HOLD_SECONDS: f64 = 2.0;
 /// drag. A drag never produces a tap or hold.
 pub const DRAG_THRESHOLD_POINTS: f64 = 12.0;
 
-/// Number of button slots. Turbo is slot 0. Slots 1.. are reserved for later use and are refused
-/// by the script commands in 2.2.21.7.
+/// Number of button slots. Turbo is slot 0 (unchanged from 2.2.21.7). Slots 1..=7 are labelled
+/// buttons (2.2.21.8): a main button only, no close button, label text and colour set by the script.
 pub const SLOT_COUNT: usize = 8;
 
-/// The only slot that scripts may use in 2.2.21.7.
+/// Turbo's slot: "TURBO nX" label and a close (✕) button, exactly as in 2.2.21.7.
 pub const TURBO_SLOT: usize = 0;
+
+/// Native-button API version reported to scripts by `0E01` with slot `VERSION_QUERY_SLOT`.
+/// 2.2.21.7 answers 0 for every slot it does not accept, so a script can tell the two apart
+/// without using any command 2.2.21.7 does not know.
+pub const API_VERSION: i32 = 2;
+pub const VERSION_QUERY_SLOT: i32 = -1;
+
+/// What a slot looks like and which events it can produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotKind {
+    /// Slot 0: "TURBO nX" + close button (tap, hold, close events).
+    Turbo,
+    /// Slots 1..: label from the script, no close button (tap and hold events).
+    Labelled,
+}
+
+pub fn slot_kind(slot: usize) -> SlotKind {
+    if slot == TURBO_SLOT {
+        SlotKind::Turbo
+    } else {
+        SlotKind::Labelled
+    }
+}
 
 /// At most this many unread events are kept per slot; older ones are dropped first.
 pub const EVENT_QUEUE_LIMIT: usize = 16;
@@ -254,14 +277,39 @@ pub const BUTTON_HEIGHT: f64 = 46.0;
 pub const CLOSE_SIZE: f64 = 34.0;
 pub const CLOSE_GAP: f64 = 6.0;
 
+/// Size of a labelled button (slots 1..) in points.
+pub const LABEL_WIDTH: f64 = 124.0;
+pub const LABEL_HEIGHT: f64 = 40.0;
+
+/// Space kept between two buttons when placing them so they never touch.
+pub const BUTTON_SPACING: f64 = 8.0;
+
 /// Width of the whole group (main button, gap, close button).
 pub fn group_width() -> f64 {
     BUTTON_WIDTH + CLOSE_GAP + CLOSE_SIZE
 }
 
+/// Size of the main button of a slot.
+pub fn main_size(kind: SlotKind) -> (f64, f64) {
+    match kind {
+        SlotKind::Turbo => (BUTTON_WIDTH, BUTTON_HEIGHT),
+        SlotKind::Labelled => (LABEL_WIDTH, LABEL_HEIGHT),
+    }
+}
+
 /// Keeps the whole group (main and close button) fully on screen. `screen_w`/`screen_h` are in
 /// points. Returns a position whose group lies inside the screen with `margin` points to spare.
 pub fn clamp_position(pos: Position, screen_w: f64, screen_h: f64) -> Position {
+    clamp_position_kind(pos, SlotKind::Turbo, screen_w, screen_h)
+}
+
+/// Same as `clamp_position`, for either kind of slot.
+pub fn clamp_position_kind(
+    pos: Position,
+    kind: SlotKind,
+    screen_w: f64,
+    screen_h: f64,
+) -> Position {
     let margin = 4.0;
 
     if !(screen_w > 0.0 && screen_h > 0.0) {
@@ -269,12 +317,17 @@ pub fn clamp_position(pos: Position, screen_w: f64, screen_h: f64) -> Position {
     }
 
     let fix = |v: f64| if v.is_finite() { v } else { 0.5 };
+    let (bw, bh) = main_size(kind);
+    let right_extra = match kind {
+        SlotKind::Turbo => CLOSE_GAP + CLOSE_SIZE,
+        SlotKind::Labelled => 0.0,
+    };
 
     // The group's reference point is the main button's centre. The close button sits to its right.
-    let min_x = margin + BUTTON_WIDTH / 2.0;
-    let max_x = screen_w - margin - (BUTTON_WIDTH / 2.0 + CLOSE_GAP + CLOSE_SIZE);
-    let min_y = margin + BUTTON_HEIGHT / 2.0;
-    let max_y = screen_h - margin - BUTTON_HEIGHT / 2.0;
+    let min_x = margin + bw / 2.0;
+    let max_x = screen_w - margin - (bw / 2.0 + right_extra);
+    let min_y = margin + bh / 2.0;
+    let max_y = screen_h - margin - bh / 2.0;
 
     if max_x < min_x || max_y < min_y {
         return DEFAULT_POSITION;
@@ -312,6 +365,164 @@ pub fn frames(pos: Position, screen_w: f64, screen_h: f64) -> ([f64; 4], [f64; 4
     (main, close)
 }
 
+/// Frame of the main button and, for Turbo, the close button. For labelled slots the close frame
+/// is all zero (there is no close button).
+pub fn frames_kind(
+    pos: Position,
+    kind: SlotKind,
+    screen_w: f64,
+    screen_h: f64,
+) -> ([f64; 4], [f64; 4]) {
+    if kind == SlotKind::Turbo {
+        return frames(pos, screen_w, screen_h);
+    }
+
+    let pos = clamp_position_kind(pos, kind, screen_w, screen_h);
+    let (bw, bh) = main_size(kind);
+    let cx = pos.x * screen_w;
+    let cy = pos.y * screen_h;
+
+    (
+        [(cx - bw / 2.0).round(), (cy - bh / 2.0).round(), bw, bh],
+        [0.0; 4],
+    )
+}
+
+/// The whole area a slot occupies (main button, plus the close button for Turbo).
+pub fn occupied_rect(pos: Position, kind: SlotKind, screen_w: f64, screen_h: f64) -> [f64; 4] {
+    let (main, close) = frames_kind(pos, kind, screen_w, screen_h);
+
+    if kind == SlotKind::Turbo {
+        let x0 = main[0].min(close[0]);
+        let y0 = main[1].min(close[1]);
+        let x1 = (main[0] + main[2]).max(close[0] + close[2]);
+        let y1 = (main[1] + main[3]).max(close[1] + close[3]);
+        [x0, y0, x1 - x0, y1 - y0]
+    } else {
+        main
+    }
+}
+
+/// True when two rectangles (x, y, w, h) come closer than `gap` points to each other.
+pub fn rects_overlap(a: [f64; 4], b: [f64; 4], gap: f64) -> bool {
+    a[0] < b[0] + b[2] + gap
+        && b[0] < a[0] + a[2] + gap
+        && a[1] < b[1] + b[3] + gap
+        && b[1] < a[1] + a[3] + gap
+}
+
+/// Default place of a slot before the player has moved it. Turbo: top centre (as in 2.2.21.7).
+/// Labelled slots: one column near the left edge, starting at 28% of the screen height (below the
+/// radar), one button height + spacing apart, so the defaults never overlap each other.
+pub fn default_position(slot: usize, screen_w: f64, screen_h: f64) -> Position {
+    if slot_kind(slot) == SlotKind::Turbo || !(screen_w > 0.0 && screen_h > 0.0) {
+        return DEFAULT_POSITION;
+    }
+
+    let x = 12.0 + LABEL_WIDTH / 2.0;
+    let y = screen_h * 0.28
+        + LABEL_HEIGHT / 2.0
+        + (slot as f64 - 1.0) * (LABEL_HEIGHT + BUTTON_SPACING + 2.0);
+
+    clamp_position_kind(
+        Position {
+            x: x / screen_w,
+            y: y / screen_h,
+        },
+        SlotKind::Labelled,
+        screen_w,
+        screen_h,
+    )
+}
+
+/// Finds a place for a slot that does not overlap any of `occupied` (rectangles of the buttons
+/// already on screen). Tries `wanted` first, then steps down and up by one button height at a time,
+/// then the same in further columns to the right. Returns `wanted` (clamped) if the screen is too
+/// full, so a button is never lost.
+pub fn free_position(
+    wanted: Position,
+    kind: SlotKind,
+    occupied: &[[f64; 4]],
+    screen_w: f64,
+    screen_h: f64,
+) -> Position {
+    let wanted = clamp_position_kind(wanted, kind, screen_w, screen_h);
+
+    if !(screen_w > 0.0 && screen_h > 0.0) {
+        return wanted;
+    }
+
+    let fits = |pos: Position| {
+        let rect = occupied_rect(pos, kind, screen_w, screen_h);
+        !occupied
+            .iter()
+            .any(|other| rects_overlap(rect, *other, BUTTON_SPACING / 2.0))
+    };
+
+    if fits(wanted) {
+        return wanted;
+    }
+
+    let (bw, bh) = main_size(kind);
+    let step_y = (bh + BUTTON_SPACING + 2.0) / screen_h;
+    let step_x = (bw + BUTTON_SPACING + 2.0) / screen_w;
+
+    for column in 0..6 {
+        for step in 1..40 {
+            for sign in [1.0, -1.0] {
+                let candidate = clamp_position_kind(
+                    Position {
+                        x: wanted.x + column as f64 * step_x,
+                        y: wanted.y + sign * step as f64 * step_y,
+                    },
+                    kind,
+                    screen_w,
+                    screen_h,
+                );
+
+                if fits(candidate) {
+                    return candidate;
+                }
+            }
+        }
+    }
+
+    wanted
+}
+
+/// Where a dragged button ends up when the finger lifts: where it was dropped, unless that would
+/// overlap another button, in which case it goes back to where the drag began.
+pub fn drop_position(
+    dropped: Position,
+    start: Position,
+    kind: SlotKind,
+    occupied: &[[f64; 4]],
+    screen_w: f64,
+    screen_h: f64,
+) -> Position {
+    let rect = occupied_rect(dropped, kind, screen_w, screen_h);
+
+    if occupied
+        .iter()
+        .any(|other| rects_overlap(rect, *other, 0.0))
+    {
+        start
+    } else {
+        dropped
+    }
+}
+
+/// Text shown on a labelled button: the script's text, at most 16 characters; never empty.
+pub fn labelled_text(text: &str, slot: usize) -> String {
+    let trimmed: String = text.trim().chars().take(16).collect();
+
+    if trimmed.is_empty() {
+        format!("BUTTON {slot}")
+    } else {
+        trimmed
+    }
+}
+
 /// Applies a drag offset (points) to the position the button had when the drag began.
 pub fn dragged_position(
     start: Position,
@@ -329,6 +540,30 @@ pub fn dragged_position(
             x: start.x + dx / screen_w,
             y: start.y + dy / screen_h,
         },
+        screen_w,
+        screen_h,
+    )
+}
+
+/// Same as `dragged_position`, keeping a slot of either kind on screen.
+pub fn dragged_position_kind(
+    start: Position,
+    dx: f64,
+    dy: f64,
+    kind: SlotKind,
+    screen_w: f64,
+    screen_h: f64,
+) -> Position {
+    if !(screen_w > 0.0 && screen_h > 0.0) {
+        return start;
+    }
+
+    clamp_position_kind(
+        Position {
+            x: start.x + dx / screen_w,
+            y: start.y + dy / screen_h,
+        },
+        kind,
         screen_w,
         screen_h,
     )
@@ -391,13 +626,18 @@ pub fn parse_positions(text: &str) -> [Option<Position>; SLOT_COUNT] {
     positions
 }
 
-/// Validates a slot number coming from a script. Only Turbo's slot is accepted in 2.2.21.7.
+/// Validates a slot number coming from a script: 0 (Turbo) and the labelled slots 1..=7.
 pub fn script_slot(value: i32) -> Option<usize> {
-    if value == TURBO_SLOT as i32 {
-        Some(TURBO_SLOT)
+    if (0..SLOT_COUNT as i32).contains(&value) {
+        Some(value as usize)
     } else {
         None
     }
+}
+
+/// Clamps a colour component coming from a script to 0..=255.
+pub fn colour_component(value: i32) -> u8 {
+    value.clamp(0, 255) as u8
 }
 
 #[cfg(test)]
@@ -628,10 +868,172 @@ mod tests {
     }
 
     #[test]
-    fn only_turbo_slot_is_accepted() {
+    fn slots_0_to_7_are_accepted_and_nothing_else() {
         assert_eq!(script_slot(0), Some(0));
-        assert_eq!(script_slot(1), None);
+        assert_eq!(script_slot(1), Some(1));
+        assert_eq!(script_slot(7), Some(7));
+        assert_eq!(script_slot(8), None);
         assert_eq!(script_slot(-1), None);
-        assert_eq!(script_slot(7), None);
+        assert_eq!(script_slot(VERSION_QUERY_SLOT), None);
+        assert_eq!(slot_kind(0), SlotKind::Turbo);
+        assert_eq!(slot_kind(1), SlotKind::Labelled);
+    }
+
+    // iPad 6 in landscape (points) and a small phone, to check layouts on both.
+    const SCREENS: [(f64, f64); 2] = [(1024.0, 768.0), (667.0, 375.0)];
+
+    #[test]
+    fn turbo_layout_is_unchanged() {
+        for (w, h) in SCREENS {
+            assert_eq!(default_position(0, w, h), DEFAULT_POSITION);
+            assert_eq!(
+                frames_kind(DEFAULT_POSITION, SlotKind::Turbo, w, h),
+                frames(DEFAULT_POSITION, w, h)
+            );
+            assert_eq!(
+                clamp_position_kind(DEFAULT_POSITION, SlotKind::Turbo, w, h),
+                clamp_position(DEFAULT_POSITION, w, h)
+            );
+        }
+    }
+
+    #[test]
+    fn default_labelled_buttons_do_not_overlap_each_other_or_turbo() {
+        for (w, h) in SCREENS {
+            let mut rects = vec![occupied_rect(
+                default_position(0, w, h),
+                SlotKind::Turbo,
+                w,
+                h,
+            )];
+
+            for slot in 1..=5 {
+                let r = occupied_rect(default_position(slot, w, h), SlotKind::Labelled, w, h);
+                assert!(
+                    r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= w && r[1] + r[3] <= h,
+                    "{slot} off screen"
+                );
+
+                for other in &rects {
+                    assert!(
+                        !rects_overlap(r, *other, 0.0),
+                        "slot {slot} overlaps on {w}x{h}"
+                    );
+                }
+
+                rects.push(r);
+            }
+        }
+    }
+
+    #[test]
+    fn labelled_frame_has_no_close_button() {
+        let (main, close) = frames_kind(
+            Position { x: 0.5, y: 0.5 },
+            SlotKind::Labelled,
+            1024.0,
+            768.0,
+        );
+        assert_eq!(main[2], LABEL_WIDTH);
+        assert_eq!(main[3], LABEL_HEIGHT);
+        assert_eq!(close, [0.0; 4]);
+    }
+
+    #[test]
+    fn free_position_moves_a_button_off_an_occupied_place() {
+        let (w, h) = (1024.0, 768.0);
+        let taken = occupied_rect(default_position(1, w, h), SlotKind::Labelled, w, h);
+        let pos = free_position(
+            default_position(1, w, h),
+            SlotKind::Labelled,
+            &[taken],
+            w,
+            h,
+        );
+        let rect = occupied_rect(pos, SlotKind::Labelled, w, h);
+        assert!(!rects_overlap(rect, taken, 0.0));
+        // An empty place is kept as it is.
+        assert_eq!(
+            free_position(
+                default_position(2, w, h),
+                SlotKind::Labelled,
+                &[taken],
+                w,
+                h
+            ),
+            default_position(2, w, h)
+        );
+    }
+
+    #[test]
+    fn free_position_fills_a_crowded_screen_without_overlap() {
+        let (w, h) = (667.0, 375.0);
+        let mut rects: Vec<[f64; 4]> = vec![];
+
+        // All seven labelled slots asked for the same spot.
+        for _ in 1..=7 {
+            let pos = free_position(
+                Position { x: 0.5, y: 0.5 },
+                SlotKind::Labelled,
+                &rects,
+                w,
+                h,
+            );
+            let r = occupied_rect(pos, SlotKind::Labelled, w, h);
+            assert!(rects.iter().all(|o| !rects_overlap(r, *o, 0.0)));
+            rects.push(r);
+        }
+    }
+
+    #[test]
+    fn dropping_onto_another_button_returns_to_the_start() {
+        let (w, h) = (1024.0, 768.0);
+        let start = default_position(2, w, h);
+        let other = occupied_rect(default_position(1, w, h), SlotKind::Labelled, w, h);
+        assert_eq!(
+            drop_position(
+                default_position(1, w, h),
+                start,
+                SlotKind::Labelled,
+                &[other],
+                w,
+                h
+            ),
+            start
+        );
+        let free = Position { x: 0.5, y: 0.5 };
+        assert_eq!(
+            drop_position(free, start, SlotKind::Labelled, &[other], w, h),
+            free
+        );
+    }
+
+    #[test]
+    fn labelled_text_is_trimmed_and_never_empty() {
+        assert_eq!(labelled_text("SHARINGAN", 2), "SHARINGAN");
+        assert_eq!(labelled_text("  ", 3), "BUTTON 3");
+        assert_eq!(
+            labelled_text("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 1)
+                .chars()
+                .count(),
+            16
+        );
+    }
+
+    #[test]
+    fn colour_components_are_clamped() {
+        assert_eq!(colour_component(-5), 0);
+        assert_eq!(colour_component(128), 128);
+        assert_eq!(colour_component(999), 255);
+    }
+
+    #[test]
+    fn labelled_positions_are_stored_like_turbo() {
+        let mut positions = [None; SLOT_COUNT];
+        positions[3] = Some(Position { x: 0.25, y: 0.75 });
+        assert_eq!(
+            parse_positions(&serialise_positions(&positions))[3],
+            Some(Position { x: 0.25, y: 0.75 })
+        );
     }
 }
