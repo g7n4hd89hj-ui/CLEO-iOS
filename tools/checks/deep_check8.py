@@ -171,11 +171,20 @@ lstE, cE = show('TERMINATE_THIS_SCRIPT', 0x04e) if 0x04e in handler else ([], []
 
 result('0E00 calls native_button::request', has(c0, 'native_button::request'))
 result('0E01 calls native_button::take_event', has(c1, 'native_button::take_event'))
-neg1 = [x for x in lst1 if (x[1] == 'cmn' and re.search(r'#0x1$', x[2])) or (x[1] == 'cmp' and '#-0x1' in x[2])
-        or (x[1] == 'adds' and '#0x1' in x[2])]
-two = [x for x in lst1 if x[1] == 'mov' and re.search(r'w\d+, #0x2\b', x[2])]
-result('0E01 compares the slot with -1 and has the constant 2 (API version) on that path', bool(neg1) and bool(two),
-       f"{[f'{a:#x} {m} {o}' for a, m, o in neg1[:2]]} {[f'{a:#x} {m} {o}' for a, m, o in two[:2]]}")
+neg1 = [(i, x) for i, x in enumerate(lst1) if x[1] == 'cmn' and re.search(r'#0x1$', x[2])]
+ver_ok = False; ver_lines = []
+if neg1:
+    i, x = neg1[0]
+    beq = next((y for y in lst1[i + 1:i + 3] if y[1] == 'b.eq'), None)
+    if beq:
+        vlst, _ = trace(target_of(beq[2]), 40)
+        ver_lines = vlst
+        dest = next((y for y in lst1 if y[1] == 'mov' and re.match(r'x20, x0$', y[2])), None)   # variable pointer
+        two_regs = {re.match(r'(w\d+)', y[2]).group(1) for y in vlst if y[1] == 'mov' and re.search(r'w\d+, #0x2\b', y[2])}
+        stores = [y for y in vlst if y[1] == 'str' and re.match(r'(w\d+), \[x20\]', y[2]) and y[2].split(',')[0] in two_regs]
+        ver_ok = bool(stores)
+result('0E01 slot -1: separate branch stores the constant 2 (API version) into the output variable', ver_ok,
+       f"{neg1[0][1][0]:#x} cmn -> " + ' / '.join(f'{a:#x} {m} {o}' for a, m, o in ver_lines[:6]) if neg1 else 'no cmn #1')
 result('0E02 calls native_button::set_level', has(c2, 'native_button::set_level'))
 result('0E03 calls native_button::set_label', has(c3, 'native_button::set_label'))
 gct = has(c3, 'get_custom_text') or has(c3, 'CUSTOM_STRINGS') or any('CUSTOM_STRINGS' in o for a, m, o in lst3)
@@ -188,7 +197,18 @@ for name, lst in (('0E00', lst0), ('0E01', lst1), ('0E02', lst2), ('0E03', lst3)
     result(f'{name}: slot range check against 7/8 (slots 0-7)', bool(slot_cmp) or name == '0E03' and has(c3, 'native_button::set_label'),
            f"{[f'{a:#x} {m} {o}' for a, m, o in slot_cmp[:2]]}")
 
-# value returned to update_with_anti_lag: last write to w0 before ret on each traced path
+# value returned to update_with_anti_lag. The arms share one exit that computes w0 from the opcode
+# register: 'sub wA, wOP, #K / mov wB, #M / cmp wB, wA, uxth / cset w0, hi' -> w0 = M > ((op-K) & 0xffff)
+def ret_value_for(lst, op):
+    for i, (a, m, o) in enumerate(lst):
+        mm = re.match(r'(w\d+), (w\d+), #(0x[0-9a-f]+)$', o) if m == 'sub' else None
+        if mm and mm.group(2) == t['op_reg'] and i + 3 < len(lst):
+            mv = re.match(r'(w\d+), #(0x[0-9a-f]+)', lst[i + 1][2]) if lst[i + 1][1] == 'mov' else None
+            cp = lst[i + 2]; cs = lst[i + 3]
+            if mv and cp[1] == 'cmp' and cp[2] == f'{mv.group(1)}, {mm.group(1)}, uxth' and cs[1] == 'cset' and cs[2] == 'w0, hi':
+                k = int(mm.group(3), 16); mval = int(mv.group(2), 16)
+                return int(mval > ((op - k) & 0xffff)), f'{a:#x}: w0 = {mval:#x} > ((op - {k:#x}) & 0xffff)'
+    return ret_value(lst), 'direct'
 def ret_value(lst):
     w0 = None
     for a, m, o in lst:
@@ -197,12 +217,13 @@ def ret_value(lst):
         if m == 'mov' and o.startswith('w0, wzr'): w0 = 0
         if m in ('ret',): return w0
     return None
-for name, lst in (('0E00', lst0), ('0E01', lst1), ('0E02', lst2), ('0E03', lst3)):
-    rv = ret_value(lst)
-    result(f'{name}: returns 0 to the scheduler (does not end the script\'s frame)', rv == 0, f'w0 at ret = {rv}')
-if lstE:
-    rv = ret_value(lstE)
-    result('004E (CLEO-run, for comparison): returns 1 (ends the frame, unchanged)', rv == 1, f'w0 at ret = {rv}')
+for name, op, lst in (('0E00', 0xe00, lst0), ('0E01', 0xe01, lst1), ('0E02', 0xe02, lst2), ('0E03', 0xe03, lst3)):
+    rv, how = ret_value_for(lst, op)
+    result(f'{name}: returns 0 to the scheduler (does not end the script\'s frame)', rv == 0, f'w0 = {rv}; {how}')
+for name, op in (('0DDC', 0xddc), ('0DDD', 0xddd), ('0DE0', 0xde0)):
+    lstX, _ = trace(handler[op])
+    rv, how = ret_value_for(lstX, op)
+    result(f'{name} (CLEO-run, unchanged): returns 1 (ends the frame, as in .7)', rv == 1, f'w0 = {rv}; {how}')
 
 # ---------------------------------------------------------------- functions that must exist
 for part in ('native_button::request', 'native_button::take_event', 'native_button::set_level', 'native_button::set_label',
