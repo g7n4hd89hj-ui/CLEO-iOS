@@ -44,7 +44,7 @@ jobs:
   # LLVM tools. It builds nothing and says so in its name; the build job below does not run.
   verify-artifact:
     name: Verify artifact of run ${{ inputs.verify_run_id }} (no build)
-    if: ${{ inputs.verify_run_id != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_run_id != '' && inputs.verify_run_id != null }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
