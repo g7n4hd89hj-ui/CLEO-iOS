@@ -83,6 +83,8 @@ jobs:
           python3 tools/checks/check_cleo_dylib.py "$D"
           python3 tools/checks/check_cleo_order.py "$D"
           python3 tools/checks/check_cleo8.py "$D"
+          echo "== deep check: decode the command jump table and trace 0E00-0E03"
+          python3 tools/checks/deep_check8.py "$D"
 
   build:
     if: ${{ inputs.verify_run_id == '' || inputs.verify_run_id == null }}
