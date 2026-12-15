@@ -59,15 +59,35 @@ if not targets:
     print('BAD  update_once/update_override symbols not found'); ok = False
 else:
     imms = set()
+    ranges = []
     for start, name in targets:
         end = next((a for a in starts if a > start), start + 0x4000)
         asm = subprocess.run([os.environ.get('LLVM_OBJDUMP', 'llvm-objdump'), '-d', '--no-show-raw-insn', f'--start-address={start:#x}',
                               f'--stop-address={end:#x}', dylib], capture_output=True, text=True).stdout
         imms |= set(int(x, 16) for x in re.findall(r'#0x([0-9a-f]+)', asm))
+        imms |= set(int(x) for x in re.findall(r'#(\d+)\b', asm))
+        # A match over nearby opcodes (0DDC, 0DDD, 0DE0, 0E00-0E03) may compile to one jump table:
+        # 'sub wA, wB, #base' then 'cmp wA, #n' covers base..base+n.
+        lines = asm.splitlines()
+        for i, line in enumerate(lines):
+            m = re.search(r'\bsub\s+(w\d+), w\d+, #(0x[0-9a-f]+|\d+)$', line.strip())
+            if not m:
+                continue
+            reg, base = m.group(1), int(m.group(2), 0)
+            if not 0xd00 <= base <= 0xe03:
+                continue
+            for nxt in lines[i + 1:i + 6]:
+                c = re.search(rf'\bcmp\s+{reg}, #(0x[0-9a-f]+|\d+)', nxt)
+                if c:
+                    ranges.append((base, base + int(c.group(1), 0), line.strip(), nxt.strip()))
+                    break
     found = sorted(x for x in (0xe00, 0xe01, 0xe02, 0xe03) if x in imms)
-    # A range may be compiled as 'sub wN, wM, #0xe00' then 'cmp wN, #2'; 0xe00 alone is then enough.
-    good = 0xe00 in imms
-    print(('OK  ' if good else 'BAD ') + f'command dispatch (update_once/update_override) mentions {[hex(x) for x in found] or "none of 0xe00-0xe03"}'
+    covering = [r for r in ranges if r[0] <= 0xe00 and r[1] >= 0xe03]
+    for lo, hi, l1, l2 in covering:
+        print(f'     jump table {lo:#x}..{hi:#x}: {l1} / {l2}')
+    good = 0xe00 in imms or bool(covering)
+    print(('OK  ' if good else 'BAD ') + f'command dispatch (update_once/update_override) handles 0E00-0E03: '
+          + f'literal {[hex(x) for x in found] or "none"}, jump tables covering them {len(covering)}'
           + f' (also contains 0xe1 for 00E1: {0xe1 in imms})')
     ok &= good
 

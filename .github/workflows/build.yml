@@ -19,6 +19,11 @@ on:
         required: false
         default: false
         type: boolean
+      verify_run_id:
+        description: 'Verify only: run id whose cleo-rootless-deb artifact is checked again on Linux (nothing is built). Leave empty to build.'
+        required: false
+        default: ''
+        type: string
       variants:
         description: 'Packages to build'
         required: false
@@ -35,7 +40,52 @@ jobs:
     steps:
       - run: echo "hosted Linux runner acquired at $(date -u)"; uname -a
 
+  # Verify-only mode: re-checks the rootless package of an earlier run on a Linux runner with
+  # LLVM tools. It builds nothing and says so in its name; the build job below does not run.
+  verify-artifact:
+    name: Verify artifact of run ${{ inputs.verify_run_id }} (no build)
+    if: ${{ inputs.verify_run_id != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cleo-rootless-deb
+          run-id: ${{ inputs.verify_run_id }}
+          github-token: ${{ github.token }}
+          path: dl
+      - name: Verify package (rootless)
+        run: |
+          set -e
+          DEB=dl/cleo.rootless.deb
+          echo "== sha256"; sha256sum "$DEB"
+          echo "== control"; dpkg-deb -f "$DEB" Package Version Architecture
+          test "$(dpkg-deb -f "$DEB" Architecture)" = "iphoneos-arm64"
+          test "$(dpkg-deb -f "$DEB" Package)" = "com.unofficial.cleo-gtasa2221"
+          case "$(dpkg-deb -f "$DEB" Version)" in *gta2.2.21.8) ;; *) echo "wrong version"; exit 1;; esac
+          echo "== paths"; dpkg-deb -c "$DEB" | tee contents.txt
+          grep -q '\./var/jb/Library/MobileSubstrate/DynamicLibraries/CLEO.dylib$' contents.txt
+          grep -q '\./var/jb/Library/MobileSubstrate/DynamicLibraries/CLEO.plist$' contents.txt
+          ! grep -v '\./var/jb\|\./$\|\./var/$' contents.txt | grep -q .
+          mkdir -p x && dpkg-deb -x "$DEB" x
+          D=x/var/jb/Library/MobileSubstrate/DynamicLibraries/CLEO.dylib
+          echo "== dylib"; sha256sum "$D"; file "$D"
+          file "$D" | grep -q 'Mach-O 64-bit arm64 dynamically linked shared library'
+          echo "== plist"; cat x/var/jb/Library/MobileSubstrate/DynamicLibraries/CLEO.plist
+          LLVM=$(ls -d /usr/lib/llvm-* | sort -V | tail -1)/bin
+          export LLVM_NM=$LLVM/llvm-nm LLVM_OBJDUMP=$LLVM/llvm-objdump
+          $LLVM_OBJDUMP --macho --private-headers "$D" | grep -A4 'LC_VERSION_MIN_IPHONEOS\|LC_BUILD_VERSION' | head -8
+          $LLVM_OBJDUMP --macho --private-headers "$D" | grep -q LC_CODE_SIGNATURE
+          echo "== binary checks (.5 pointer fix, .6 order, .8 buttons)"
+          python3 tools/checks/check_cleo_dylib.py "$D"
+          python3 tools/checks/check_cleo_order.py "$D"
+          python3 tools/checks/check_cleo8.py "$D"
+
   build:
+    if: ${{ inputs.verify_run_id == '' || inputs.verify_run_id == null }}
     # Pushes/tags keep using macos-latest. A manual run can pick another hosted macOS pool; every
     # pool cross-compiles the same aarch64-apple-ios target with the iPhoneOS SDK.
     runs-on: ${{ inputs.runner || 'macos-latest' }}
@@ -66,6 +116,10 @@ jobs:
       - name: Install build tools
         env:
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+          # Keep the image's already-installed dependencies (e.g. openssl@3) instead of
+          # upgrading them; on Intel every upgrade is a source build (8 min for openssl@3).
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           # macos-15-intel: Homebrew has no bottles for Intel any more and builds openssl@3 from
           # source; linking it then fails because the image's openssl@1.1 owns
@@ -199,7 +253,7 @@ jobs:
   # build job finished successfully.
   build-result:
     name: Build result (must be success)
-    if: ${{ always() }}
+    if: ${{ always() && (inputs.verify_run_id == '' || inputs.verify_run_id == null) }}
     needs: build
     runs-on: ubuntu-latest
     steps:
