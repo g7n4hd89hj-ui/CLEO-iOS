@@ -64,8 +64,18 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-cargo-
 
       - name: Install build tools
+        env:
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: |
-          brew install ldid dpkg
+          # macos-15-intel: Homebrew has no bottles for Intel any more and builds openssl@3 from
+          # source; linking it then fails because the image's openssl@1.1 owns
+          # /usr/local/bin/openssl (run 49325809989 attempt 3), although ldid and dpkg were
+          # installed. Unlink the old one first, and judge the step by the tools themselves.
+          if [ "$(uname -m)" = "x86_64" ]; then brew unlink openssl@1.1 2>/dev/null || true; fi
+          brew install ldid dpkg || echo "::warning::brew reported an error; checking the tools themselves"
+          command -v ldid
+          command -v dpkg-deb
+          dpkg-deb --version | head -1
 
       - name: Run host unit tests for the 2.2.21 port's pure modules
         # These cover the address registry, section validation, std::string layout, archive
